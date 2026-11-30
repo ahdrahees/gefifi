@@ -61,6 +61,7 @@ To empower the Indian construction sector by fostering trust, transparency, and 
 - **Styling**: Tailwind CSS 4.0 (Custom Glassmorphism Design System)
 - **State Management**: Reactive `$state` and `$derived` runes.
 - **Rich Media**: Wavesurfer.js for advanced data visualization.
+
 </details>
 
 <details>
@@ -71,6 +72,7 @@ To empower the Indian construction sector by fostering trust, transparency, and 
 - **Services**: Firebase (Auth, Firestore, Cloud Functions, Storage, Hosting)
 - **Deployment**: Google Cloud Platform (GCP) with automated Cloud Build pipelines.
 - **Standardization**: Docker containerization for reliable deployments.
+
 </details>
 
 <details>
@@ -80,6 +82,7 @@ To empower the Indian construction sector by fostering trust, transparency, and 
 - **Framework**: Developed using the **ADK (Agent Development Kit)** in Python.
 - **Agents**: Custom agentic workflows powered by Google's Gemini models.
 - **Capabilities**: Precision document parsing (DWG/DXF/PDF) and intelligent context-aware assistance.
+
 </details>
 
 ---
@@ -106,6 +109,14 @@ TWILIO_ACCOUNT_SID=your_twilio_account_sid
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
 TWILIO_VERIFY_SERVICE_SID=your_twilio_verify_service_sid
 ```
+
+Agent chat dictation uses Groq for speech-to-text and cleanup. Set one more backend variable:
+
+```bash
+GROQ_API_KEY=your_groq_api_key
+```
+
+Optional overrides: `GROQ_BASE_URL` (default `https://api.groq.com/openai/v1`), `GROQ_TRANSCRIPTION_MODEL` (default `whisper-large-v3`), `GROQ_CLEANUP_MODEL` (default `openai/gpt-oss-120b`). Without `GROQ_API_KEY`, dictation fails closed with HTTP 503; all other chat features keep working.
 
 ### 3. Local Development
 

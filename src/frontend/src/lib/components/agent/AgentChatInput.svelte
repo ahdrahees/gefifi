@@ -1,17 +1,21 @@
 <script lang="ts">
 	import { slide } from 'svelte/transition';
 	import { page } from '$app/state';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
+	import { authStore } from '$lib/stores/auth';
+	import { API_BASE_URL } from '$lib/config';
 
 	// --- PROPS ---
 	let {
 		isSending = false,
 		onSubmit,
-		noTopBorder = false
+		noTopBorder = false,
+		dictationContext = ''
 	}: {
 		isSending?: boolean;
 		onSubmit?: (detail: { message: string; files: File[] }) => void;
 		noTopBorder?: boolean;
+		dictationContext?: string;
 	} = $props();
 	const MAX_FILES = 10;
 	// Allowed file extensions
@@ -38,6 +42,61 @@
 	let selectedFiles: File[] = $state([]);
 	let isValidatingFiles = $state(false);
 	const previewUrls = new WeakMap<File, string>();
+
+	// --- DICTATION STATE ---
+	type DictationStatus = 'idle' | 'starting' | 'recording' | 'transcribing';
+	const DICTATION_LONG_PRESS_MS = 350;
+	const DICTATION_MAX_MS = 120_000;
+
+	let dictationStatus = $state<DictationStatus>('idle');
+	let dictationError = $state('');
+	let dictationElapsed = $state(0);
+	let isDictationStarting = $derived(dictationStatus === 'starting');
+	let isDictationRecording = $derived(dictationStatus === 'recording');
+	let isDictationTranscribing = $derived(dictationStatus === 'transcribing');
+	let isDictationSpinning = $derived(isDictationStarting || isDictationTranscribing);
+	let isDictationActive = $derived(dictationStatus !== 'idle');
+	let dictationLabel = $derived.by(() => {
+		if (isDictationRecording) return 'Stop dictation';
+		if (isDictationStarting) return 'Requesting microphone…';
+		if (isDictationTranscribing) return 'Transcribing dictation';
+		return 'Hold to dictate, tap to lock';
+	});
+	let dictationTitle = $derived.by(() => {
+		if (isDictationRecording) return 'Stop dictation';
+		if (isDictationStarting) return 'Requesting microphone…';
+		if (isDictationTranscribing) return 'Transcribing…';
+		return 'Hold to dictate, tap to lock';
+	});
+
+	let mediaRecorder: MediaRecorder | null = null;
+	let mediaStream: MediaStream | null = null;
+	let audioChunks: Blob[] = [];
+	let recordingStartedAt = 0;
+	let pressStartedAt = 0;
+	let isLatched = false;
+	let isCancelling = false;
+	let releaseIntent: 'latch' | 'stop' | null = null;
+	let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+	let autoStopTimer: ReturnType<typeof setTimeout> | null = null;
+	let caretStart = 0;
+	let caretEnd = 0;
+
+	// --- DICTATION WAVEFORM (variant 02) ---
+	const WAVE_BAR_COUNT = 44;
+	const WAVE_BAR_INDEXES = Array.from({ length: WAVE_BAR_COUNT }, (_, i) => i);
+	const WAVE_BAR_HEIGHT = 30;
+
+	let waveEl: HTMLDivElement | undefined = $state();
+	let waveFallback = $state(false);
+	let isWaveformVisible = $derived(isDictationRecording || isDictationTranscribing);
+
+	let audioContext: AudioContext | null = null;
+	let analyserNode: AnalyserNode | null = null;
+	let analyserSource: MediaStreamAudioSourceNode | null = null;
+	let analyserData: Uint8Array<ArrayBuffer> | null = null;
+	let waveFrame: number | null = null;
+	let audioLevel = 0;
 
 	// --- HELPERS ---
 	function getFileIcon(fileName: string): string {
@@ -94,6 +153,495 @@
 		}
 	}
 
+	function formatElapsed(totalSeconds: number): string {
+		const minutes = Math.floor(totalSeconds / 60);
+		const seconds = totalSeconds % 60;
+		return `${minutes}:${String(seconds).padStart(2, '0')}`;
+	}
+
+	function isDictationSupported(): boolean {
+		return (
+			typeof navigator !== 'undefined' &&
+			typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+			typeof MediaRecorder !== 'undefined'
+		);
+	}
+
+	function pickDictationMimeType(): string {
+		if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+			return '';
+		}
+		const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
+		return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
+	}
+
+	function dictationFileExtension(mimeType: string): string {
+		if (mimeType.includes('ogg')) return 'ogg';
+		if (mimeType.includes('mp4') || mimeType.includes('m4a')) return 'm4a';
+		return 'webm';
+	}
+
+	function dictationErrorMessage(status: number): string {
+		if (status === 413) return 'Recording is too long. Keep it under 2 minutes.';
+		if (status === 415) return "This browser's audio format isn't supported.";
+		if (status === 429) return 'Dictation is busy, try again in a moment.';
+		if (status === 503) return "Dictation isn't configured.";
+		return "Couldn't transcribe. Check microphone access and try again.";
+	}
+
+	function clearDictationTimers() {
+		if (elapsedTimer) {
+			clearInterval(elapsedTimer);
+			elapsedTimer = null;
+		}
+		if (autoStopTimer) {
+			clearTimeout(autoStopTimer);
+			autoStopTimer = null;
+		}
+	}
+
+	function stopMediaStream() {
+		mediaStream?.getTracks().forEach((track) => track.stop());
+		mediaStream = null;
+	}
+
+	function prefersReducedMotion(): boolean {
+		return (
+			typeof window !== 'undefined' &&
+			typeof window.matchMedia === 'function' &&
+			window.matchMedia('(prefers-reduced-motion: reduce)').matches
+		);
+	}
+
+	function getAudioContextConstructor(): typeof AudioContext | null {
+		if (typeof window === 'undefined') return null;
+		const win = window as typeof window & { webkitAudioContext?: typeof AudioContext };
+		return win.AudioContext ?? win.webkitAudioContext ?? null;
+	}
+
+	function ensureAudioContext(): AudioContext | null {
+		if (audioContext && audioContext.state !== 'closed') return audioContext;
+		const AudioContextCtor = getAudioContextConstructor();
+		if (!AudioContextCtor) return null;
+		try {
+			audioContext = new AudioContextCtor();
+		} catch {
+			audioContext = null;
+		}
+		return audioContext;
+	}
+
+	function prepareAudioContext(): boolean {
+		const ctx = ensureAudioContext();
+		if (!ctx) return false;
+		if (ctx.state === 'suspended') {
+			try {
+				void ctx.resume().catch(() => {});
+			} catch {
+				// resume() can throw on some browsers without a gesture; keep going.
+			}
+		}
+		return true;
+	}
+
+	function connectAnalyser(stream: MediaStream) {
+		disposeAnalyser();
+		const ctx = ensureAudioContext();
+		if (!ctx) {
+			waveFallback = true;
+			return;
+		}
+		try {
+			const source = ctx.createMediaStreamSource(stream);
+			const analyser = ctx.createAnalyser();
+			analyser.fftSize = 1024;
+			analyser.smoothingTimeConstant = 0.72;
+			source.connect(analyser);
+			analyserSource = source;
+			analyserNode = analyser;
+			analyserData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+			waveFallback = false;
+		} catch {
+			disposeAnalyser();
+			waveFallback = true;
+		}
+	}
+
+	function disposeAnalyser() {
+		try {
+			analyserSource?.disconnect();
+		} catch {
+			// Already disconnected.
+		}
+		try {
+			analyserNode?.disconnect();
+		} catch {
+			// Already disconnected.
+		}
+		analyserSource = null;
+		analyserNode = null;
+		analyserData = null;
+	}
+
+	function cancelWaveFrame() {
+		if (waveFrame !== null) {
+			cancelAnimationFrame(waveFrame);
+			waveFrame = null;
+		}
+	}
+
+	function stopWaveAnimation() {
+		cancelWaveFrame();
+		disposeAnalyser();
+		audioLevel = 0;
+	}
+
+	function closeAudioContext() {
+		const ctx = audioContext;
+		audioContext = null;
+		if (!ctx || ctx.state === 'closed') return;
+		try {
+			void ctx.close().catch(() => {});
+		} catch {
+			// Context already closed.
+		}
+	}
+
+	function getWaveBars(): HTMLElement[] {
+		return waveEl ? (Array.from(waveEl.children) as HTMLElement[]) : [];
+	}
+
+	function setWaveBarsStatic(scale: number) {
+		for (const bar of getWaveBars()) {
+			bar.style.transform = `scaleY(${scale})`;
+		}
+	}
+
+	function applyWaveLevel(level: number, timeSeconds: number) {
+		const bars = getWaveBars();
+		for (let i = 0; i < bars.length; i += 1) {
+			const syllable = Math.abs(Math.sin(timeSeconds * 7 + i * 0.52));
+			const envelope = 0.35 + 0.65 * Math.abs(Math.sin(i * 0.7 + timeSeconds * 1.8));
+			const height = 6 + Math.pow(syllable, 1.5) * (10 + level * 44) * envelope;
+			const scale = Math.max(0.08, Math.min(1, height / WAVE_BAR_HEIGHT));
+			bars[i].style.transform = `scaleY(${scale.toFixed(3)})`;
+		}
+	}
+
+	function waveStep(time: number) {
+		waveFrame = null;
+		if (dictationStatus !== 'recording' || !analyserNode || !analyserData) return;
+
+		analyserNode.getByteTimeDomainData(analyserData);
+		let sum = 0;
+		for (let i = 0; i < analyserData.length; i += 1) {
+			const sample = (analyserData[i] - 128) / 128;
+			sum += sample * sample;
+		}
+		const rms = Math.sqrt(sum / analyserData.length);
+		const target = Math.min(1, Math.max(0, (rms - 0.012) * 7.5));
+		audioLevel += (target - audioLevel) * 0.28;
+
+		applyWaveLevel(audioLevel, time / 1000);
+		waveFrame = requestAnimationFrame(waveStep);
+	}
+
+	function startWaveAnimation() {
+		cancelWaveFrame();
+		audioLevel = 0;
+		if (dictationStatus !== 'recording' || !waveEl) return;
+
+		if (prefersReducedMotion()) {
+			setWaveBarsStatic(0.25);
+			return;
+		}
+		// Missing AudioContext / analyser: let the CSS fallback animate the bars.
+		if (waveFallback || !analyserNode || !analyserData) return;
+
+		applyWaveLevel(0, performance.now() / 1000);
+		waveFrame = requestAnimationFrame(waveStep);
+	}
+
+	async function startRecording(latch = false) {
+		if (dictationStatus !== 'idle') return;
+		if (isSending || isValidatingFiles) return;
+		dictationError = '';
+		if (!isDictationSupported()) {
+			dictationError = "Dictation isn't supported in this browser.";
+			return;
+		}
+
+		const textareaEl = textarea;
+		caretStart = textareaEl?.selectionStart ?? value.length;
+		caretEnd = textareaEl?.selectionEnd ?? caretStart;
+		isCancelling = false;
+		isLatched = latch;
+		releaseIntent = null;
+		dictationStatus = 'starting';
+
+		// Create/resume the AudioContext inside the original user gesture,
+		// before awaiting permission, so browsers allow it to run.
+		waveFallback = !prepareAudioContext();
+
+		try {
+			const stream = await navigator.mediaDevices.getUserMedia({
+				audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+			});
+
+			if (isCancelling) {
+				stream.getTracks().forEach((track) => track.stop());
+				isCancelling = false;
+				dictationStatus = 'idle';
+				return;
+			}
+
+			const preferredMime = pickDictationMimeType();
+			const recorder = preferredMime
+				? new MediaRecorder(stream, { mimeType: preferredMime })
+				: new MediaRecorder(stream);
+
+			mediaStream = stream;
+			mediaRecorder = recorder;
+			audioChunks = [];
+
+			recorder.ondataavailable = (event: BlobEvent) => {
+				if (event.data && event.data.size > 0) audioChunks.push(event.data);
+			};
+			recorder.onstop = () => handleRecorderStopped();
+			recorder.onerror = () => {
+				dictationError = "Couldn't record audio. Check microphone access and try again.";
+				stopWaveAnimation();
+				stopMediaStream();
+				clearDictationTimers();
+				dictationStatus = 'idle';
+			};
+
+			recorder.start();
+			connectAnalyser(stream);
+			recordingStartedAt = Date.now();
+			dictationElapsed = 0;
+			dictationStatus = 'recording';
+			void tick().then(() => startWaveAnimation());
+			elapsedTimer = setInterval(() => {
+				dictationElapsed = Math.floor((Date.now() - recordingStartedAt) / 1000);
+			}, 250);
+			autoStopTimer = setTimeout(() => {
+				if (dictationStatus === 'recording') stopRecordingAndTranscribe();
+			}, DICTATION_MAX_MS);
+
+			if (releaseIntent === 'latch') {
+				isLatched = true;
+			} else if (releaseIntent === 'stop') {
+				stopRecordingAndTranscribe();
+			}
+			releaseIntent = null;
+		} catch {
+			stopWaveAnimation();
+			stopMediaStream();
+			clearDictationTimers();
+			dictationStatus = 'idle';
+			dictationError = "Couldn't start recording. Check microphone access and try again.";
+		}
+	}
+
+	function handleRecorderStopped() {
+		const recorder = mediaRecorder;
+		const chunks = audioChunks;
+		audioChunks = [];
+		stopWaveAnimation();
+		stopMediaStream();
+		clearDictationTimers();
+		mediaRecorder = null;
+
+		if (isCancelling) {
+			isCancelling = false;
+			dictationStatus = 'idle';
+			dictationElapsed = 0;
+			return;
+		}
+
+		if (!recorder) {
+			dictationStatus = 'idle';
+			return;
+		}
+
+		const mimeType = recorder.mimeType || chunks[0]?.type || 'audio/webm';
+		const blob = new Blob(chunks, { type: mimeType });
+		const durationMs = Math.max(0, Date.now() - recordingStartedAt);
+
+		// Accidental taps produce empty/tiny blobs; don't ship them to the API.
+		if (blob.size === 0 || durationMs < 300) {
+			dictationStatus = 'idle';
+			dictationElapsed = 0;
+			return;
+		}
+
+		dictationStatus = 'transcribing';
+		void transcribeDictation(blob, durationMs);
+	}
+
+	function stopRecordingAndTranscribe() {
+		isLatched = false;
+		clearDictationTimers();
+		stopWaveAnimation();
+		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+			dictationStatus = 'transcribing';
+			try {
+				mediaRecorder.stop();
+			} catch {
+				stopMediaStream();
+				mediaRecorder = null;
+				dictationStatus = 'idle';
+			}
+		} else if (dictationStatus === 'recording') {
+			dictationStatus = 'idle';
+		}
+	}
+
+	function cancelDictation() {
+		if (dictationStatus === 'starting') {
+			isCancelling = true;
+			dictationStatus = 'idle';
+			clearDictationTimers();
+			stopWaveAnimation();
+			dictationElapsed = 0;
+			return;
+		}
+		if (dictationStatus !== 'recording') return;
+
+		isCancelling = true;
+		isLatched = false;
+		clearDictationTimers();
+		stopWaveAnimation();
+		dictationElapsed = 0;
+
+		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+			try {
+				mediaRecorder.stop();
+			} catch {
+				stopMediaStream();
+				mediaRecorder = null;
+				isCancelling = false;
+				dictationStatus = 'idle';
+			}
+		} else {
+			stopMediaStream();
+			mediaRecorder = null;
+			isCancelling = false;
+			dictationStatus = 'idle';
+		}
+	}
+
+	async function transcribeDictation(blob: Blob, durationMs: number) {
+		try {
+			const extension = dictationFileExtension(blob.type);
+			const file = new File([blob], `dictation-${Date.now()}.${extension}`, {
+				type: blob.type || 'audio/webm'
+			});
+			const formData = new FormData();
+			formData.append('audio', file);
+			formData.append('durationMs', String(Math.round(durationMs)));
+			const context = dictationContext.trim().slice(0, 2000);
+			if (context) formData.append('context', context);
+			formData.append('cleanup', 'true');
+
+			const response = await fetch(`${API_BASE_URL}/api/dictation/transcribe`, {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${$authStore.token}` },
+				body: formData
+			});
+
+			if (!response.ok) {
+				dictationError = dictationErrorMessage(response.status);
+				return;
+			}
+
+			const result = await response.json();
+			insertDictationText(typeof result?.text === 'string' ? result.text : '');
+		} catch {
+			dictationError = "Couldn't transcribe. Check microphone access and try again.";
+		} finally {
+			dictationStatus = 'idle';
+			dictationElapsed = 0;
+		}
+	}
+
+	function insertDictationText(rawText: string) {
+		const transcript = rawText.trim();
+		if (!transcript) return;
+
+		const el = textarea;
+		const draft = value;
+		const start = Math.min(Math.max(caretStart, 0), draft.length);
+		const end = Math.min(Math.max(caretEnd, start), draft.length);
+		const before = draft.slice(0, start);
+		const after = draft.slice(end);
+
+		let insertion = transcript;
+		if (before && !/\s$/.test(before)) insertion = ' ' + insertion;
+		if (after && !/^\s/.test(after)) insertion = insertion + ' ';
+
+		value = before + insertion + after;
+		const nextCaret = before.length + insertion.length;
+
+		if (!el) return;
+		void tick().then(() => {
+			el.focus();
+			el.setSelectionRange(nextCaret, nextCaret);
+			resizeTextarea(el);
+		});
+	}
+
+	function handleMicPointerDown(e: PointerEvent) {
+		if (dictationStatus === 'transcribing') return;
+		if (dictationStatus === 'recording') {
+			if (isLatched) stopRecordingAndTranscribe();
+			return;
+		}
+		if (dictationStatus !== 'idle') return;
+		if (isSending || isValidatingFiles) return;
+
+		e.preventDefault();
+		const target = e.currentTarget as HTMLElement | null;
+		target?.setPointerCapture?.(e.pointerId);
+		pressStartedAt = Date.now();
+		releaseIntent = null;
+		void startRecording();
+	}
+
+	function handleMicPointerUp() {
+		if (dictationStatus === 'starting') {
+			releaseIntent = Date.now() - pressStartedAt < DICTATION_LONG_PRESS_MS ? 'latch' : 'stop';
+			return;
+		}
+		if (dictationStatus !== 'recording') return;
+
+		if (Date.now() - pressStartedAt < DICTATION_LONG_PRESS_MS) {
+			isLatched = true;
+		} else {
+			stopRecordingAndTranscribe();
+		}
+	}
+
+	function handleMicPointerCancel() {
+		if (dictationStatus === 'recording' || dictationStatus === 'starting') cancelDictation();
+	}
+
+	function handleMicKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			if (dictationStatus === 'recording') {
+				stopRecordingAndTranscribe();
+			} else if (dictationStatus === 'idle') {
+				pressStartedAt = Date.now();
+				void startRecording(true);
+			}
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			cancelDictation();
+		}
+	}
+
 	// --- HANDLERS ---
 	async function handleFilesSelected(e: Event) {
 		const target = e.target as HTMLInputElement;
@@ -143,9 +691,22 @@
 
 	onDestroy(() => {
 		selectedFiles.forEach(revokePreviewUrl);
+		clearDictationTimers();
+		isCancelling = true;
+		stopWaveAnimation();
+		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+			try {
+				mediaRecorder.stop();
+			} catch {
+				// Ignore teardown errors; the stream is stopped below.
+			}
+		}
+		stopMediaStream();
+		closeAudioContext();
 	});
 
 	function handleSubmit() {
+		if (isDictationActive) return;
 		if ((!value.trim() && selectedFiles.length === 0) || isSending || isValidatingFiles) return;
 
 		onSubmit?.({
@@ -168,10 +729,13 @@
 		}
 	}
 
-	function autoResize(e: Event) {
-		const target = e.target as HTMLTextAreaElement;
+	function resizeTextarea(target: HTMLTextAreaElement) {
 		target.style.height = 'auto';
 		target.style.height = Math.min(target.scrollHeight, 24 * 10) + 'px'; // Max 10 lines approx
+	}
+
+	function autoResize(e: Event) {
+		resizeTextarea(e.target as HTMLTextAreaElement);
 	}
 
 	// Handle TextArea focus
@@ -194,6 +758,16 @@
 	});
 
 	function handleKeydownWindow(e: KeyboardEvent) {
+		// Escape cancels an in-progress dictation, wherever focus is.
+		if (
+			e.key === 'Escape' &&
+			(dictationStatus === 'recording' || dictationStatus === 'starting')
+		) {
+			e.preventDefault();
+			cancelDictation();
+			return;
+		}
+
 		// Ignore if user is using a shortcut modifier (Command, Control, Alt)
 		if (e.metaKey || e.ctrlKey || e.altKey) {
 			return;
@@ -312,60 +886,168 @@
 		{/if}
 
 		<!-- Input Area -->
-		<textarea
-			bind:this={textarea}
-			bind:value
-			use:autofocus
-			oninput={autoResize}
-			onkeydown={handleKeydown}
-			disabled={isSending || isValidatingFiles}
-			rows="1"
-			class="scrollable-content w-full resize-none border-0 bg-transparent px-2 py-2 text-sm text-slate-200 placeholder-slate-400 focus:border-0 focus:ring-0 focus:outline-0 focus:outline-none"
-			placeholder="Type your message here..."
-			style="min-height: 24px; max-height: 240px; overflow-y: {(textarea?.scrollHeight || 0) > 230
-				? 'auto'
-				: 'hidden'}; outline: none !important; box-shadow: none !important;"
-		></textarea>
+		<div class="relative">
+			<textarea
+				bind:this={textarea}
+				bind:value
+				use:autofocus
+				oninput={autoResize}
+				onkeydown={handleKeydown}
+				disabled={isSending || isValidatingFiles}
+				readonly={isWaveformVisible}
+				rows="1"
+				class="scrollable-content w-full resize-none border-0 bg-transparent px-2 py-2 text-sm text-slate-200 transition-opacity duration-200 placeholder-slate-400 focus:border-0 focus:ring-0 focus:outline-0 focus:outline-none {isWaveformVisible
+					? 'opacity-0'
+					: 'opacity-100'}"
+				placeholder="Type your message here..."
+				style="min-height: 24px; max-height: 240px; overflow-y: {(textarea?.scrollHeight || 0) > 230
+					? 'auto'
+					: 'hidden'}; outline: none !important; box-shadow: none !important;"
+			></textarea>
+
+			{#if isWaveformVisible}
+				<div
+					bind:this={waveEl}
+					class="wave-fx {waveFallback ? 'wave-fallback' : ''} {isDictationTranscribing
+						? 'wave-shimmer'
+						: ''}"
+					data-testid="dictation-wave"
+					aria-hidden="true"
+				>
+					{#each WAVE_BAR_INDEXES as barIndex (barIndex)}
+						<i style="--bar-index: {barIndex}"></i>
+					{/each}
+				</div>
+			{/if}
+		</div>
+
+		{#if dictationError}
+			<p class="px-2 pt-1 text-xs text-red-400" role="alert">{dictationError}</p>
+		{/if}
 
 		<!-- Actions Row -->
 		<div class="mt-2 flex items-center justify-between px-1">
-			<!-- Attachment Button -->
-			<div class="group relative">
-				<input
-					type="file"
-					multiple
-					class="hidden"
-					bind:this={fileInput}
-					onchange={handleFilesSelected}
-					accept={ALLOWED_EXTENSIONS.map((e) => '.' + e).join(',')}
-				/>
-				<button
-					onclick={() => fileInput?.click()}
-					disabled={isSending || isValidatingFiles}
-					class="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-700 hover:text-slate-200"
-					aria-label="Add files"
-				>
-					<svg
-						xmlns="http://www.w3.org/2000/svg"
-						width="18"
-						height="18"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="2"
-						stroke-linecap="round"
-						stroke-linejoin="round"
+			<div class="flex items-center gap-1">
+				<!-- Attachment Button -->
+				<div class="group relative">
+					<input
+						type="file"
+						multiple
+						class="hidden"
+						bind:this={fileInput}
+						onchange={handleFilesSelected}
+						accept={ALLOWED_EXTENSIONS.map((e) => '.' + e).join(',')}
+					/>
+					<button
+						onclick={() => fileInput?.click()}
+						disabled={isSending || isValidatingFiles}
+						class="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-700 hover:text-slate-200"
+						aria-label="Add files"
 					>
-						<path
-							d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"
-						/>
-					</svg>
-				</button>
-				<!-- Tooltip -->
-				<div
-					class="absolute bottom-full left-1/2 mb-2 hidden -translate-x-1/2 rounded bg-black px-2 py-1 text-xs whitespace-nowrap text-white group-hover:block"
-				>
-					Add files
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							width="18"
+							height="18"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						>
+							<path
+								d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"
+							/>
+						</svg>
+					</button>
+					<!-- Tooltip -->
+					<div
+						class="absolute bottom-full left-1/2 mb-2 hidden -translate-x-1/2 rounded bg-black px-2 py-1 text-xs whitespace-nowrap text-white group-hover:block"
+					>
+						Add files
+					</div>
+				</div>
+
+				<!-- Dictation Button -->
+				<div class="group relative flex items-center">
+					<button
+						type="button"
+						onpointerdown={handleMicPointerDown}
+						onpointerup={handleMicPointerUp}
+						onpointercancel={handleMicPointerCancel}
+						onkeydown={handleMicKeydown}
+						disabled={isDictationTranscribing}
+						aria-label={dictationLabel}
+						aria-pressed={isDictationRecording}
+						title={dictationTitle}
+						class="flex h-8 w-8 touch-none items-center justify-center rounded-lg transition-colors select-none disabled:cursor-not-allowed {isDictationRecording
+							? 'bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:text-red-300'
+							: 'text-slate-400 hover:bg-slate-700 hover:text-slate-200'}"
+					>
+						{#if isDictationSpinning}
+							<div
+								class="h-4 w-4 animate-spin rounded-full border-2 border-slate-500/40 border-t-slate-200"
+							></div>
+						{:else if isDictationRecording}
+							<span class="relative flex h-4 w-4 items-center justify-center">
+								<span
+									class="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-60"
+								></span>
+								<span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500"></span>
+							</span>
+						{:else}
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								width="18"
+								height="18"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							>
+								<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+								<path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+								<line x1="12" y1="19" x2="12" y2="22" />
+							</svg>
+						{/if}
+					</button>
+					{#if isDictationRecording}
+						<span class="ml-1 font-mono text-xs text-red-400 tabular-nums" aria-hidden="true">
+							{formatElapsed(dictationElapsed)}
+						</span>
+					{/if}
+					{#if isDictationStarting || isDictationRecording}
+						<button
+							type="button"
+							onclick={cancelDictation}
+							class="ml-1 flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-red-500/15 hover:text-red-400"
+							aria-label="Cancel dictation"
+							title="Cancel dictation"
+						>
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								width="12"
+								height="12"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2.5"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							>
+								<path d="M18 6 6 18" />
+								<path d="m6 6 12 12" />
+							</svg>
+						</button>
+					{/if}
+					<!-- Tooltip -->
+					<div
+						class="absolute bottom-full left-0 mb-2 hidden rounded bg-black px-2 py-1 text-xs whitespace-nowrap text-white group-hover:block"
+					>
+						{dictationTitle}
+					</div>
 				</div>
 			</div>
 
@@ -373,9 +1055,10 @@
 			<div class="group relative">
 				<button
 					onclick={handleSubmit}
-					disabled={
-						(!value.trim() && selectedFiles.length === 0) || isSending || isValidatingFiles
-					}
+					disabled={(!value.trim() && selectedFiles.length === 0) ||
+						isSending ||
+						isValidatingFiles ||
+						isDictationActive}
 					class="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white transition-colors hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500"
 					aria-label="Send message"
 				>
@@ -412,14 +1095,6 @@
 </div>
 
 <style>
-	.scrollbar-hide::-webkit-scrollbar {
-		display: none;
-	}
-	.scrollbar-hide {
-		-ms-overflow-style: none;
-		scrollbar-width: none;
-	}
-
 	/* Slimmer, more subtle emerald scrollbar for a premium feel */
 	.scrollable-content::-webkit-scrollbar {
 		width: 4px;
@@ -457,5 +1132,74 @@
 		scrollbar-width: thin;
 		scrollbar-color: rgba(16, 185, 129, 0.3) transparent;
 		color-scheme: dark;
+	}
+
+	/* Dictation waveform (variant 02) */
+	.wave-fx {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 3px;
+		padding: 0 2px;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.wave-fx i {
+		flex: 0 0 3px;
+		width: 3px;
+		height: 30px;
+		border-radius: 999px;
+		background: linear-gradient(180deg, #6ee7b7, rgba(16, 185, 129, 0.2));
+		transform: scaleY(0.08);
+		transform-origin: center;
+		transition:
+			transform 0.07s linear,
+			opacity 0.2s;
+		opacity: 0.92;
+	}
+
+	.wave-fallback i {
+		animation: wave-gentle 1.6s ease-in-out infinite;
+		animation-delay: calc(var(--bar-index) * -0.04s);
+		opacity: 0.8;
+	}
+
+	.wave-shimmer i {
+		animation: wave-shimmer 1s ease-in-out infinite;
+		opacity: 0.5;
+	}
+
+	@keyframes wave-gentle {
+		0%,
+		100% {
+			transform: scaleY(0.12);
+		}
+		50% {
+			transform: scaleY(0.42);
+		}
+	}
+
+	@keyframes wave-shimmer {
+		0%,
+		100% {
+			transform: scaleY(0.18);
+		}
+		50% {
+			transform: scaleY(0.55);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.wave-fx i,
+		.wave-fallback i,
+		.wave-shimmer i {
+			animation: none !important;
+			transform: scaleY(0.25) !important;
+			transition: none !important;
+		}
 	}
 </style>
