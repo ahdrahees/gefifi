@@ -1,15 +1,16 @@
 // backend/src/routes/shared/dictation-rate-limit.ts
 //
-// Small in-process sliding-window limiter. It protects a single Cloud Run
-// instance; a distributed limiter is still needed if the service scales out.
+// Distributed per-user sliding-window limiter backed by Firestore. There is
+// intentionally no shared global bucket: a global cap would let a handful of
+// accounts disable dictation for every other user.
 
 import { NextFunction, Response } from 'express';
 import { AuthenticatedRequest } from '../../auth';
+import { getFirestoreClient } from '../../data';
 
 export interface DictationRateLimitOptions {
 	windowMs?: number;
 	perUser?: number;
-	global?: number;
 }
 
 export interface DictationRateLimitResult {
@@ -17,76 +18,132 @@ export interface DictationRateLimitResult {
 	retryAfterSeconds: number;
 }
 
+export interface RateLimitStore {
+	increment(
+		userId: string,
+		windowStart: number,
+		windowMs: number,
+		limit: number,
+		now: number
+	): Promise<DictationRateLimitResult>;
+}
+
 const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_PER_USER = 20;
-const DEFAULT_GLOBAL = 120;
+const COLLECTION = 'dictationRateLimits';
 
-const userHits = new Map<string, number[]>();
-let globalHits: number[] = [];
-
-function prune(hits: number[], now: number, windowMs: number): void {
-	while (hits.length > 0 && hits[0] <= now - windowMs) hits.shift();
+function denied(windowStart: number, windowMs: number, now: number): DictationRateLimitResult {
+	return {
+		allowed: false,
+		retryAfterSeconds: Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000))
+	};
 }
 
-function retryAfter(hits: number[], now: number, windowMs: number): number {
-	if (hits.length === 0) return Math.ceil(windowMs / 1000);
-	return Math.max(1, Math.ceil((hits[0] + windowMs - now) / 1000));
+export class InMemoryRateLimitStore implements RateLimitStore {
+	private readonly buckets = new Map<string, { windowStart: number; count: number }>();
+
+	async increment(
+		userId: string,
+		windowStart: number,
+		windowMs: number,
+		limit: number,
+		now: number
+	): Promise<DictationRateLimitResult> {
+		const bucket = this.buckets.get(userId);
+		const count = bucket?.windowStart === windowStart ? bucket.count : 0;
+		if (count >= limit) return denied(windowStart, windowMs, now);
+
+		this.buckets.set(userId, { windowStart, count: count + 1 });
+		return { allowed: true, retryAfterSeconds: 0 };
+	}
+
+	clear(): void {
+		this.buckets.clear();
+	}
 }
 
-export function checkDictationRateLimit(
+export class FirestoreRateLimitStore implements RateLimitStore {
+	constructor(
+		private readonly getDb: () => ReturnType<typeof getFirestoreClient> = getFirestoreClient
+	) {}
+
+	async increment(
+		userId: string,
+		windowStart: number,
+		windowMs: number,
+		limit: number,
+		now: number
+	): Promise<DictationRateLimitResult> {
+		const db = this.getDb();
+		const ref = db.collection(COLLECTION).doc(userId.replace(/\//g, '_'));
+
+		return db.runTransaction(async (transaction) => {
+			const snapshot = await transaction.get(ref);
+			const data = snapshot.exists ? snapshot.data() : undefined;
+			const count = data && data.windowStart === windowStart ? Number(data.count) || 0 : 0;
+
+			if (count >= limit) return denied(windowStart, windowMs, now);
+
+			transaction.set(
+				ref,
+				{
+					windowStart,
+					count: count + 1,
+					updatedAt: new Date(now).toISOString()
+				},
+				{ merge: true }
+			);
+			return { allowed: true, retryAfterSeconds: 0 };
+		});
+	}
+}
+
+const fallbackStore = new InMemoryRateLimitStore();
+const firestoreStore = new FirestoreRateLimitStore();
+
+export async function checkDictationRateLimit(
 	userId: string,
 	now = Date.now(),
-	options: DictationRateLimitOptions = {}
-): DictationRateLimitResult {
+	options: DictationRateLimitOptions = {},
+	store: RateLimitStore = firestoreStore
+): Promise<DictationRateLimitResult> {
 	const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
 	const perUser = options.perUser ?? DEFAULT_PER_USER;
-	const globalLimit = options.global ?? DEFAULT_GLOBAL;
+	const windowStart = Math.floor(now / windowMs) * windowMs;
 
-	prune(globalHits, now, windowMs);
-	if (globalHits.length >= globalLimit) {
-		return { allowed: false, retryAfterSeconds: retryAfter(globalHits, now, windowMs) };
+	try {
+		return await store.increment(userId, windowStart, windowMs, perUser, now);
+	} catch {
+		// Keep dictation available if Firestore is briefly unavailable; the
+		// in-process fallback still bounds a single instance.
+		console.warn('[dictation] rate-limit store unavailable; using in-memory fallback');
+		return fallbackStore.increment(userId, windowStart, windowMs, perUser, now);
 	}
-
-	const hits = userHits.get(userId) ?? [];
-	prune(hits, now, windowMs);
-	if (hits.length >= perUser) {
-		userHits.set(userId, hits);
-		return { allowed: false, retryAfterSeconds: retryAfter(hits, now, windowMs) };
-	}
-
-	hits.push(now);
-	userHits.set(userId, hits);
-	globalHits.push(now);
-
-	// Keep the map bounded for long-running instances.
-	if (userHits.size > 1_000) {
-		for (const [key, entries] of userHits) {
-			prune(entries, now, windowMs);
-			if (entries.length === 0) userHits.delete(key);
-		}
-	}
-
-	return { allowed: true, retryAfterSeconds: 0 };
 }
 
-export function dictationRateLimit(
+export async function dictationRateLimit(
 	req: AuthenticatedRequest,
 	res: Response,
 	next: NextFunction
-): void {
+): Promise<void> {
 	const userId = req.user?.id;
 	if (!userId) {
 		next();
 		return;
 	}
 
-	const result = checkDictationRateLimit(userId);
-	if (!result.allowed) {
-		res.setHeader('Retry-After', String(result.retryAfterSeconds));
-		res.status(429).json({
-			message: 'Too many dictation requests. Try again shortly.'
-		});
-		return;
+	try {
+		const result = await checkDictationRateLimit(userId);
+		if (!result.allowed) {
+			res.setHeader('Retry-After', String(result.retryAfterSeconds));
+			res.status(429).json({
+				message: 'Too many dictation requests. Try again shortly.'
+			});
+			return;
+		}
+	} catch {
+		// Fail open only on an unexpected limiter error; dictation should not
+		// become unavailable because the limiter itself failed.
 	}
 
 	next();
@@ -94,6 +151,5 @@ export function dictationRateLimit(
 
 // Test helper.
 export function resetDictationRateLimit(): void {
-	userHits.clear();
-	globalHits = [];
+	fallbackStore.clear();
 }

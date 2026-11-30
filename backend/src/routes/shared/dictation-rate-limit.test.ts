@@ -1,40 +1,91 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { checkDictationRateLimit, resetDictationRateLimit } from './dictation-rate-limit';
+import {
+	FirestoreRateLimitStore,
+	InMemoryRateLimitStore,
+	checkDictationRateLimit,
+	resetDictationRateLimit,
+	type DictationRateLimitResult
+} from './dictation-rate-limit';
 
-const options = { windowMs: 60_000, perUser: 2, global: 100 };
+const options = { windowMs: 60_000, perUser: 2 };
+let store: InMemoryRateLimitStore;
 
 describe('dictation rate limit', () => {
-	beforeEach(() => resetDictationRateLimit());
+	beforeEach(() => {
+		store = new InMemoryRateLimitStore();
+		resetDictationRateLimit();
+	});
 
-	test('allows a user up to the limit and then returns retry-after', () => {
-		expect(checkDictationRateLimit('user-a', 1_000, options).allowed).toBe(true);
-		expect(checkDictationRateLimit('user-a', 2_000, options).allowed).toBe(true);
+	test('allows a user up to the limit and then returns retry-after', async () => {
+		expect((await checkDictationRateLimit('user-a', 1_000, options, store)).allowed).toBe(true);
+		expect((await checkDictationRateLimit('user-a', 2_000, options, store)).allowed).toBe(true);
 
-		const denied = checkDictationRateLimit('user-a', 3_000, options);
+		const denied = await checkDictationRateLimit('user-a', 3_000, options, store);
 		expect(denied.allowed).toBe(false);
-		expect(denied.retryAfterSeconds).toBe(58);
+		expect(denied.retryAfterSeconds).toBe(57);
 	});
 
-	test('frees the window as old requests expire', () => {
-		checkDictationRateLimit('user-a', 1_000, options);
-		checkDictationRateLimit('user-a', 2_000, options);
-		expect(checkDictationRateLimit('user-a', 3_000, options).allowed).toBe(false);
-		expect(checkDictationRateLimit('user-a', 61_001, options).allowed).toBe(true);
+	test('frees the window as old requests expire', async () => {
+		await checkDictationRateLimit('user-a', 1_000, options, store);
+		await checkDictationRateLimit('user-a', 2_000, options, store);
+		expect((await checkDictationRateLimit('user-a', 3_000, options, store)).allowed).toBe(false);
+		expect((await checkDictationRateLimit('user-a', 61_001, options, store)).allowed).toBe(true);
 	});
 
-	test('keeps separate buckets per user', () => {
-		checkDictationRateLimit('user-a', 1_000, options);
-		checkDictationRateLimit('user-a', 2_000, options);
-		expect(checkDictationRateLimit('user-a', 3_000, options).allowed).toBe(false);
-		expect(checkDictationRateLimit('user-b', 3_000, options).allowed).toBe(true);
+	test('keeps separate buckets per user', async () => {
+		await checkDictationRateLimit('user-a', 1_000, options, store);
+		await checkDictationRateLimit('user-a', 2_000, options, store);
+		expect((await checkDictationRateLimit('user-a', 3_000, options, store)).allowed).toBe(false);
+		expect((await checkDictationRateLimit('user-b', 3_000, options, store)).allowed).toBe(true);
 	});
 
-	test('applies a global cap across users', () => {
-		const globalOptions = { windowMs: 60_000, perUser: 100, global: 1 };
-		expect(checkDictationRateLimit('user-a', 1_000, globalOptions).allowed).toBe(true);
+	test('falls back to the in-memory store if the shared store fails', async () => {
+		const failingStore = {
+			increment: async () => {
+				throw new Error('store down');
+			}
+		};
 
-		const denied = checkDictationRateLimit('user-b', 2_000, globalOptions);
-		expect(denied.allowed).toBe(false);
-		expect(denied.retryAfterSeconds).toBe(59);
+		const result = await checkDictationRateLimit('user-a', 1_000, options, failingStore);
+		expect(result.allowed).toBe(true);
+	});
+
+	test('shares the window through the Firestore store', async () => {
+		const docs = new Map<string, Record<string, unknown>>();
+		const fakeDb = {
+			collection: () => ({
+				doc: (id: string) => ({ id })
+			}),
+			runTransaction: async (
+				callback: (transaction: {
+					get: (ref: { id: string }) => Promise<{
+						exists: boolean;
+						data: () => Record<string, unknown> | undefined;
+					}>;
+					set: (ref: { id: string }, data: Record<string, unknown>) => void;
+				}) => Promise<DictationRateLimitResult>
+			) =>
+				callback({
+					get: async (ref) => ({
+						exists: docs.has(ref.id),
+						data: () => docs.get(ref.id)
+					}),
+					set: (ref, data) => {
+						docs.set(ref.id, { ...(docs.get(ref.id) ?? {}), ...data });
+					}
+				})
+		};
+		const sharedStore = new FirestoreRateLimitStore(() => fakeDb as never);
+
+		expect((await checkDictationRateLimit('user-a', 1_000, options, sharedStore)).allowed).toBe(
+			true
+		);
+		expect((await checkDictationRateLimit('user-a', 2_000, options, sharedStore)).allowed).toBe(
+			true
+		);
+		expect((await checkDictationRateLimit('user-a', 3_000, options, sharedStore)).allowed).toBe(
+			false
+		);
+		expect(docs.get('user-a')?.count).toBe(2);
 	});
 });
