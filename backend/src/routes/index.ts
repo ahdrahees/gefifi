@@ -14,6 +14,7 @@ import contractManagementRoutes from './contracts-management';
 import userInteractionRoutes from './user-interactions';
 import attachmentRoutes from './attachments';
 import quoteRoutes from './quotes';
+import dictationRoutes from './dictation';
 
 const router = Router();
 
@@ -31,6 +32,7 @@ router.use('/', contractManagementRoutes);
 router.use('/', userInteractionRoutes);
 router.use('/', attachmentRoutes);
 router.use('/', quoteRoutes);
+router.use('/', dictationRoutes);
 
 console.log('API routes module (routes/index.ts) initialized with all endpoints.');
 export default router;

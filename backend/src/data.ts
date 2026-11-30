@@ -21,7 +21,7 @@ let firestore: Firestore | null = null;
  * where the application might start before environment variables are fully available.
  * @returns The Firestore client instance.
  */
-function getFirestoreClient(): Firestore {
+export function getFirestoreClient(): Firestore {
 	if (!firestore) {
 		console.log('[Firestore] Client not initialized. Creating new instance...');
 

@@ -91,7 +91,7 @@
 
 		<!-- Chat Input (Fixed Bottom) -->
 		<div class="z-10 shrink-0">
-			<AgentChatInput {isSending} onSubmit={handleSubmit} />
+			<AgentChatInput {isSending} onSubmit={handleSubmit} dictationScope={sessionId ?? 'new'} />
 		</div>
 	</div>
 

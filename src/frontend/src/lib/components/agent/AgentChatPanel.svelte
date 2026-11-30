@@ -220,7 +220,12 @@
 
 	<!-- Fixed Input Panel (At Bottom of Container) -->
 	<div class="shrink-0">
-		<AgentChatInput isSending={isSending || isGenerating} onSubmit={handleSubmit} noTopBorder />
+		<AgentChatInput
+			isSending={isSending || isGenerating}
+			onSubmit={handleSubmit}
+			noTopBorder
+			dictationScope={inlineAgentState.sessionId ?? 'home'}
+		/>
 	</div>
 </div>
 

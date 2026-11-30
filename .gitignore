@@ -55,3 +55,6 @@ firestore-migration
 
 # Adk web sessions
 agents/.local-state
+
+# Local UI previews and scratch files
+.tmp/
