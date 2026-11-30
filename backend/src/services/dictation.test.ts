@@ -159,6 +159,16 @@ describe('changesNumbers', () => {
 		expect(changesNumbers('50 bags', 'Bags.')).toBe(true);
 		expect(changesNumbers('five thousand', '5,000')).toBe(true);
 	});
+
+	test('preserves decimal meaning and signs', () => {
+		expect(changesNumbers('Use 2.5 metres', 'Use 25 metres')).toBe(true);
+		expect(changesNumbers('temperature -5 degrees', 'temperature 5 degrees')).toBe(true);
+		expect(changesNumbers('temperature +5 degrees', 'temperature 5 degrees')).toBe(true);
+	});
+
+	test('rejects reordered amounts', () => {
+		expect(changesNumbers('Budget 5000, deposit 1000', 'Budget 1000, deposit 5000')).toBe(true);
+	});
 });
 
 describe('DictationService', () => {
@@ -259,6 +269,73 @@ describe('DictationService', () => {
 		expect(retryLanguage).toBe('ml');
 		expect(String(retryPrompt)).toContain('മലയാളം');
 		expect(result.raw).toBe(malayalam);
+	});
+
+	test('keeps standalone affirmative replies', async () => {
+		const fetchImpl = (async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith('/audio/transcriptions')) return jsonResponse({ text: 'okay' });
+			return jsonResponse({
+				choices: [{ finish_reason: 'stop', message: { content: 'EMPTY' } }]
+			});
+		}) as unknown as typeof fetch;
+
+		const service = new DictationService({ apiKey: 'test-key', fetchImpl });
+		const result = await service.transcribeAndClean(audio);
+
+		expect(result).toEqual({ raw: 'okay', text: 'okay', cleaned: false });
+	});
+
+	test('rejects cleanup responses truncated by the token limit', async () => {
+		let chatCalls = 0;
+		const fetchImpl = (async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith('/audio/transcriptions')) {
+				return jsonResponse({ text: 'create a request' });
+			}
+			chatCalls += 1;
+			return jsonResponse({
+				choices: [{ finish_reason: 'length', message: { content: 'Create a req' } }]
+			});
+		}) as unknown as typeof fetch;
+
+		const service = new DictationService({ apiKey: 'test-key', fetchImpl });
+		const result = await service.transcribeAndClean(audio);
+
+		expect(result).toEqual({
+			raw: 'create a request',
+			text: 'create a request',
+			cleaned: false
+		});
+		expect(chatCalls).toBe(2);
+	});
+
+	test('times out a stalled response body', async () => {
+		const fetchImpl = (async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith('/audio/transcriptions')) return jsonResponse({ text: 'hello' });
+			return new Response(
+				new ReadableStream({
+					start() {
+						// Headers arrived; the body never completes.
+					}
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}) as unknown as typeof fetch;
+
+		const service = new DictationService({
+			apiKey: 'test-key',
+			fetchImpl,
+			cleanupTimeoutMs: 30
+		});
+		const outcome = await Promise.race([
+			service.transcribeAndClean(audio),
+			new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 300))
+		]);
+
+		expect(outcome).not.toBe('hung');
+		expect(outcome).toMatchObject({ raw: 'hello', text: 'hello', cleaned: false });
 	});
 
 	test('returns raw Malayalam without running cleanup', async () => {

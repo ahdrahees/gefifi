@@ -346,36 +346,39 @@ export function retryLanguageForScript(
 }
 
 /**
- * Extracts numeric tokens across scripts. Digits are kept as-is, so a
- * Devanagari "५०००" and ASCII "5000" intentionally compare as different.
+ * Extracts numeric tokens across scripts. Signs and decimal points are
+ * preserved; commas and spaces are treated as grouping separators, so
+ * "5000" and "5,000" are equivalent but "2.5" and "25" are not.
  */
 function numericTokens(value: string): string[] {
-	return (value.match(/\p{Nd}[\p{Nd},.\s]*/gu) ?? [])
-		.map((token) => token.replace(/[^\p{Nd}]/gu, ''))
-		.filter(Boolean);
+	return (value.match(/[+\-\u2212]?\p{Nd}[\p{Nd},.\s]*/gu) ?? [])
+		.map((token) => {
+			let text = token.trim().replace(/[.,]+$/, '');
+			let sign = '';
+			if (text.startsWith('-') || text.startsWith('\u2212')) {
+				sign = '-';
+				text = text.slice(1);
+			} else if (text.startsWith('+')) {
+				sign = '+';
+				text = text.slice(1);
+			}
+			text = text.replace(/[,\s]/g, '');
+			return sign + text;
+		})
+		.filter((token) => /\p{Nd}/u.test(token));
 }
 
 /**
  * Dictation can carry money, quantities, dates, and dimensions. Cleanup is
  * allowed to format an existing number ("5000" -> "5,000") but never to add,
- * drop, or change one. A mismatch falls back to the raw transcript.
+ * drop, change, or reorder one. A mismatch falls back to the raw transcript.
  */
 export function changesNumbers(raw: string, cleaned: string): boolean {
 	const rawNumbers = numericTokens(raw);
 	const cleanedNumbers = numericTokens(cleaned);
 	if (rawNumbers.length === 0 && cleanedNumbers.length === 0) return false;
 	if (rawNumbers.length !== cleanedNumbers.length) return true;
-
-	const available = new Map<string, number>();
-	for (const number of rawNumbers) {
-		available.set(number, (available.get(number) ?? 0) + 1);
-	}
-	for (const number of cleanedNumbers) {
-		const count = available.get(number) ?? 0;
-		if (count === 0) return true;
-		available.set(number, count - 1);
-	}
-	return false;
+	return rawNumbers.some((number, index) => number !== cleanedNumbers[index]);
 }
 
 function isFillerOnly(value: string): boolean {
@@ -384,19 +387,24 @@ function isFillerOnly(value: string): boolean {
 		.replace(/[^\p{L}\s]/gu, ' ')
 		.trim();
 	if (!normalized) return true;
-	return /^(?:(?:um+|uh+|er+|ah+|hmm+|mm+|you know|i mean|like|so|yeah|okay|ok)\s*)+$/.test(
-		normalized
-	);
+	return /^(?:(?:um+|uh+|er+|ah+|hmm+|mm+|you know|i mean|like|so)\s*)+$/.test(normalized);
 }
 
-function retryAfterSeconds(response: Response): number | undefined {
-	const header = response.headers.get('retry-after');
+function retryAfterSeconds(headers: Headers): number | undefined {
+	const header = headers.get('retry-after');
 	if (!header) return undefined;
 	const seconds = Number(header);
 	if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
 	const date = Date.parse(header);
 	if (Number.isNaN(date)) return undefined;
 	return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
+interface TimedJsonResponse {
+	ok: boolean;
+	status: number;
+	headers: Headers;
+	json: unknown;
 }
 
 export class DictationService {
@@ -501,7 +509,7 @@ export class DictationService {
 			audio.filename
 		);
 
-		const response = await this.fetchWithTimeout(
+		const response = await this.fetchJsonWithTimeout(
 			`${this.baseUrl}/audio/transcriptions`,
 			{
 				method: 'POST',
@@ -515,12 +523,11 @@ export class DictationService {
 			throw new DictationUpstreamError(
 				`transcription failed with HTTP ${response.status}`,
 				response.status,
-				retryAfterSeconds(response)
+				retryAfterSeconds(response.headers)
 			);
 		}
 
-		const payload = await response.json().catch(() => null);
-		const parsed = parseVerboseTranscription(payload);
+		const parsed = parseVerboseTranscription(response.json);
 		if (!parsed) {
 			throw new DictationUpstreamError('transcription returned an invalid response', 502);
 		}
@@ -588,7 +595,7 @@ RAW_TRANSCRIPTION`;
 			]
 		};
 
-		const response = await this.fetchWithTimeout(
+		const response = await this.fetchJsonWithTimeout(
 			`${this.baseUrl}/chat/completions`,
 			{
 				method: 'POST',
@@ -605,14 +612,21 @@ RAW_TRANSCRIPTION`;
 			throw new DictationUpstreamError(
 				`cleanup failed with HTTP ${response.status}`,
 				response.status,
-				retryAfterSeconds(response)
+				retryAfterSeconds(response.headers)
 			);
 		}
 
-		const body = (await response.json().catch(() => null)) as {
-			choices?: Array<{ message?: { content?: unknown } }>;
+		const body = response.json as {
+			choices?: Array<{
+				finish_reason?: unknown;
+				message?: { content?: unknown };
+			}>;
 		} | null;
-		const content = body?.choices?.[0]?.message?.content;
+		const choice = body?.choices?.[0];
+		if (choice?.finish_reason === 'length') {
+			throw new DictationUpstreamError('cleanup was truncated by the token limit', 502);
+		}
+		const content = choice?.message?.content;
 		if (typeof content !== 'string') {
 			throw new DictationUpstreamError('cleanup returned an invalid response', 502);
 		}
@@ -620,16 +634,42 @@ RAW_TRANSCRIPTION`;
 		return sanitizeCleanupText(content);
 	}
 
-	private async fetchWithTimeout(
+	private async fetchJsonWithTimeout(
 		url: string,
 		init: RequestInit,
 		timeoutMs: number
-	): Promise<Response> {
+	): Promise<TimedJsonResponse> {
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => {
+				controller.abort();
+				reject(new DictationUpstreamError('dictation provider timed out', 504));
+			}, timeoutMs);
+		});
+
 		try {
-			return await this.fetchImpl(url, { ...init, signal: controller.signal });
+			return await Promise.race([
+				(async () => {
+					const response = await this.fetchImpl(url, {
+						...init,
+						signal: controller.signal
+					});
+					// Read the body inside the timed operation: headers can arrive
+					// long before the body, and a stalled body must still time out.
+					const json = await response.json().catch(() => null);
+					return {
+						ok: response.ok,
+						status: response.status,
+						headers: response.headers,
+						json
+					};
+				})(),
+				timeout
+			]);
 		} catch (error) {
+			if (error instanceof DictationUpstreamError) throw error;
 			if (controller.signal.aborted) {
 				throw new DictationUpstreamError('dictation provider timed out', 504);
 			}
@@ -638,7 +678,7 @@ RAW_TRANSCRIPTION`;
 				502
 			);
 		} finally {
-			clearTimeout(timer);
+			if (timer) clearTimeout(timer);
 		}
 	}
 }

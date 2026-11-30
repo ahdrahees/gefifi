@@ -96,6 +96,23 @@ async function setDraft(text: string, caret: number) {
 	return textarea;
 }
 
+function deferGetUserMedia() {
+	const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+	const pending: Array<{
+		resolve: (stream: MediaStream) => void;
+		reject: (reason?: unknown) => void;
+	}> = [];
+
+	getUserMedia.mockImplementation(
+		() =>
+			new Promise<MediaStream>((resolve, reject) => {
+				pending.push({ resolve, reject });
+			})
+	);
+
+	return pending;
+}
+
 describe('AgentChatInput dictation', () => {
 	beforeEach(() => {
 		clockNow = Date.parse('2026-11-30T00:00:00Z');
@@ -174,6 +191,79 @@ describe('AgentChatInput dictation', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(screen.queryByTestId('dictation-wave')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Cancel dictation' })).toBeNull();
+	});
+
+	it('keeps ownership when a cancelled permission request resolves after a restart', async () => {
+		const pending = deferGetUserMedia();
+		render(AgentChatInput);
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		// Start A and cancel while its permission request is still pending.
+		await quickTap(mic);
+		expect(mic.getAttribute('aria-label')).toBe('Requesting microphone…');
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }));
+		await waitFor(() =>
+			expect(mic.getAttribute('aria-label')).toBe('Hold to dictate, tap to lock')
+		);
+
+		// Start B before A's getUserMedia call resolves.
+		await quickTap(mic);
+		expect(mic.getAttribute('aria-label')).toBe('Requesting microphone…');
+		expect(pending).toHaveLength(2);
+
+		// A resolves late: its stream must be stopped, and it must not become active.
+		const stopA = vi.fn();
+		pending[0].resolve({
+			getTracks: () => [{ stop: stopA }]
+		} as unknown as MediaStream);
+		await waitFor(() => expect(stopA).toHaveBeenCalled());
+		expect(mic.getAttribute('aria-label')).toBe('Requesting microphone…');
+
+		// B resolves and records normally.
+		const stopB = vi.fn();
+		pending[1].resolve({
+			getTracks: () => [{ stop: stopB }]
+		} as unknown as MediaStream);
+		await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+		expect(mic.getAttribute('aria-label')).toBe('Stop dictation');
+
+		advanceClock(400);
+		await quickTap(mic);
+
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		expect(stopB).toHaveBeenCalled();
+	});
+
+	it('does not move focus to the textarea when Space activates the mic', async () => {
+		render(AgentChatInput);
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+		const textarea = getTextarea();
+
+		mic.focus();
+		expect(document.activeElement).toBe(mic);
+
+		await fireEvent.keyDown(mic, { key: ' ' });
+
+		expect(document.activeElement).toBe(mic);
+		expect(document.activeElement).not.toBe(textarea);
+		await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+	});
+
+	it('keeps the textarea read-only while the microphone request is pending', async () => {
+		deferGetUserMedia();
+		render(AgentChatInput);
+
+		const textarea = getTextarea();
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await quickTap(mic);
+		expect(mic.getAttribute('aria-label')).toBe('Requesting microphone…');
+		await waitFor(() => expect(textarea.readOnly).toBe(true));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }));
+		await waitFor(() => expect(textarea.readOnly).toBe(false));
 	});
 
 	it('inserts the transcript at the captured caret', async () => {

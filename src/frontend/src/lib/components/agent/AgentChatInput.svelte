@@ -75,7 +75,8 @@
 	let recordingStartedAt = 0;
 	let pressStartedAt = 0;
 	let isLatched = false;
-	let isCancelling = false;
+	let captureRequestSeq = 0;
+	let activeCaptureRequestId = 0;
 	let releaseIntent: 'latch' | 'stop' | null = null;
 	let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 	let autoStopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -374,7 +375,8 @@
 		const textareaEl = textarea;
 		caretStart = textareaEl?.selectionStart ?? value.length;
 		caretEnd = textareaEl?.selectionEnd ?? caretStart;
-		isCancelling = false;
+		const requestId = ++captureRequestSeq;
+		activeCaptureRequestId = requestId;
 		isLatched = latch;
 		releaseIntent = null;
 		dictationStatus = 'starting';
@@ -388,27 +390,34 @@
 				audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 			});
 
-			if (isCancelling) {
+			// A newer request (or a cancel) took ownership while we were waiting.
+			if (activeCaptureRequestId !== requestId) {
 				stream.getTracks().forEach((track) => track.stop());
-				isCancelling = false;
-				dictationStatus = 'idle';
 				return;
 			}
 
 			const preferredMime = pickDictationMimeType();
+			mediaStream = stream;
 			const recorder = preferredMime
 				? new MediaRecorder(stream, { mimeType: preferredMime })
 				: new MediaRecorder(stream);
 
-			mediaStream = stream;
 			mediaRecorder = recorder;
 			audioChunks = [];
 
 			recorder.ondataavailable = (event: BlobEvent) => {
+				if (activeCaptureRequestId !== requestId) return;
 				if (event.data && event.data.size > 0) audioChunks.push(event.data);
 			};
-			recorder.onstop = () => handleRecorderStopped();
+			recorder.onstop = () => {
+				if (activeCaptureRequestId !== requestId) return;
+				handleRecorderStopped();
+			};
 			recorder.onerror = () => {
+				if (activeCaptureRequestId !== requestId) return;
+				activeCaptureRequestId = 0;
+				mediaRecorder = null;
+				audioChunks = [];
 				dictationError = "Couldn't record audio. Check microphone access and try again.";
 				stopWaveAnimation();
 				stopMediaStream();
@@ -436,6 +445,8 @@
 			}
 			releaseIntent = null;
 		} catch {
+			if (activeCaptureRequestId !== requestId) return;
+			activeCaptureRequestId = 0;
 			stopWaveAnimation();
 			stopMediaStream();
 			clearDictationTimers();
@@ -452,13 +463,7 @@
 		stopMediaStream();
 		clearDictationTimers();
 		mediaRecorder = null;
-
-		if (isCancelling) {
-			isCancelling = false;
-			dictationStatus = 'idle';
-			dictationElapsed = 0;
-			return;
-		}
+		activeCaptureRequestId = 0;
 
 		if (!recorder) {
 			dictationStatus = 'idle';
@@ -489,47 +494,41 @@
 			try {
 				mediaRecorder.stop();
 			} catch {
+				activeCaptureRequestId = 0;
 				stopMediaStream();
 				mediaRecorder = null;
 				dictationStatus = 'idle';
 			}
 		} else if (dictationStatus === 'recording') {
+			activeCaptureRequestId = 0;
 			dictationStatus = 'idle';
 		}
 	}
 
 	function cancelDictation() {
-		if (dictationStatus === 'starting') {
-			isCancelling = true;
-			dictationStatus = 'idle';
-			clearDictationTimers();
-			stopWaveAnimation();
-			dictationElapsed = 0;
-			return;
-		}
-		if (dictationStatus !== 'recording') return;
+		if (dictationStatus !== 'starting' && dictationStatus !== 'recording') return;
 
-		isCancelling = true;
+		// Invalidate ownership first: a pending getUserMedia result or any
+		// recorder callback from this session must be ignored from now on.
+		activeCaptureRequestId = 0;
 		isLatched = false;
+		releaseIntent = null;
 		clearDictationTimers();
 		stopWaveAnimation();
 		dictationElapsed = 0;
+		dictationStatus = 'idle';
 
-		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+		const recorder = mediaRecorder;
+		mediaRecorder = null;
+		audioChunks = [];
+		if (recorder && recorder.state !== 'inactive') {
 			try {
-				mediaRecorder.stop();
+				recorder.stop();
 			} catch {
-				stopMediaStream();
-				mediaRecorder = null;
-				isCancelling = false;
-				dictationStatus = 'idle';
+				// The stream is still stopped below.
 			}
-		} else {
-			stopMediaStream();
-			mediaRecorder = null;
-			isCancelling = false;
-			dictationStatus = 'idle';
 		}
+		stopMediaStream();
 	}
 
 	async function transcribeDictation(blob: Blob, durationMs: number) {
@@ -692,7 +691,7 @@
 	onDestroy(() => {
 		selectedFiles.forEach(revokePreviewUrl);
 		clearDictationTimers();
-		isCancelling = true;
+		activeCaptureRequestId = 0;
 		stopWaveAnimation();
 		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
 			try {
@@ -758,6 +757,9 @@
 	});
 
 	function handleKeydownWindow(e: KeyboardEvent) {
+		// Handled by a focused control (e.g. Space/Enter on the mic button).
+		if (e.defaultPrevented) return;
+
 		// Escape cancels an in-progress dictation, wherever focus is.
 		if (
 			e.key === 'Escape' &&
@@ -894,7 +896,7 @@
 				oninput={autoResize}
 				onkeydown={handleKeydown}
 				disabled={isSending || isValidatingFiles}
-				readonly={isWaveformVisible}
+				readonly={isDictationStarting || isWaveformVisible}
 				rows="1"
 				class="scrollable-content w-full resize-none border-0 bg-transparent px-2 py-2 text-sm text-slate-200 transition-opacity duration-200 placeholder-slate-400 focus:border-0 focus:ring-0 focus:outline-0 focus:outline-none {isWaveformVisible
 					? 'opacity-0'

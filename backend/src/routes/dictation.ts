@@ -7,6 +7,7 @@
 import { Router, Response, NextFunction, Request } from 'express';
 import multer from 'multer';
 import { authenticateToken, AuthenticatedRequest } from '../auth';
+import { getAudioDurationMs } from '../services/audio-duration';
 import {
 	createDictationServiceFromEnv,
 	DictationConfigError,
@@ -89,8 +90,20 @@ router.post(
 			return;
 		}
 
-		const durationMs = Number(asString(req.body?.durationMs) ?? 0);
-		if (Number.isFinite(durationMs) && durationMs > MAX_DURATION_MS) {
+		const mime = req.file.mimetype.split(';')[0].trim().toLowerCase();
+		const extension = AUDIO_TYPES[mime] ?? 'webm';
+
+		let durationMs: number | null = null;
+		try {
+			durationMs = await getAudioDurationMs(req.file.buffer, mime);
+		} catch {
+			durationMs = null;
+		}
+		if (durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0) {
+			res.status(400).json({ message: 'Could not read the audio duration. Please try again.' });
+			return;
+		}
+		if (durationMs > MAX_DURATION_MS) {
 			res.status(400).json({ message: 'Audio is too long. Keep dictation under 2 minutes.' });
 			return;
 		}
@@ -105,8 +118,6 @@ router.post(
 			}
 		}
 
-		const mime = req.file.mimetype.split(';')[0].trim().toLowerCase();
-		const extension = AUDIO_TYPES[mime] ?? 'webm';
 		const context = asString(req.body?.context);
 		const vocabulary = asString(req.body?.vocabulary);
 		const cleanup = asString(req.body?.cleanup) !== 'false';
