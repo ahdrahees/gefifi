@@ -95,6 +95,7 @@
 	let releaseIntent: 'latch' | 'stop' | null = null;
 	let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 	let autoStopTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastKeyboardActivationAt = 0;
 	let caretStart = 0;
 	let caretEnd = 0;
 
@@ -555,6 +556,7 @@
 	}
 
 	async function transcribeDictation(blob: Blob, durationMs: number) {
+		const scopeAtStart = capturedDictationScope;
 		try {
 			const extension = dictationFileExtension(blob.type);
 			const file = new File([blob], `dictation-${Date.now()}.${extension}`, {
@@ -572,17 +574,21 @@
 			});
 
 			if (!response.ok) {
-				dictationError = dictationErrorMessage(response.status);
+				if (!scopeAtStart || currentDictationScope === scopeAtStart) {
+					dictationError = dictationErrorMessage(response.status);
+				}
 				return;
 			}
 
 			const result = await response.json();
 			// The user switched chats while the audio was uploading; do not
 			// insert this transcript into the newly opened draft.
-			if (capturedDictationScope && currentDictationScope !== capturedDictationScope) return;
+			if (scopeAtStart && currentDictationScope !== scopeAtStart) return;
 			insertDictationText(typeof result?.text === 'string' ? result.text : '');
 		} catch {
-			dictationError = "Couldn't transcribe. Check microphone access and try again.";
+			if (!scopeAtStart || currentDictationScope === scopeAtStart) {
+				dictationError = "Couldn't transcribe. Check microphone access and try again.";
+			}
 		} finally {
 			dictationStatus = 'idle';
 			dictationElapsed = 0;
@@ -661,6 +667,7 @@
 
 		if (e.key === 'Enter' || e.key === ' ') {
 			e.preventDefault();
+			lastKeyboardActivationAt = Date.now();
 			if (dictationStatus === 'recording') {
 				stopRecordingAndTranscribe();
 			} else if (dictationStatus === 'idle') {
@@ -670,6 +677,21 @@
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			cancelDictation();
+		}
+	}
+
+	function handleMicClick(e: MouseEvent) {
+		// Pointer/touch activation is already handled by pointerdown/up.
+		if (e.detail > 0) return;
+		// Keyboard Enter/Space is handled in keydown; ignore its synthetic click.
+		if (Date.now() - lastKeyboardActivationAt < 500) return;
+
+		// Assistive-technology activation has no pointer or key event of its own.
+		if (dictationStatus === 'recording') {
+			stopRecordingAndTranscribe();
+		} else if (dictationStatus === 'idle') {
+			pressStartedAt = Date.now();
+			void startRecording(true);
 		}
 	}
 
@@ -1009,6 +1031,7 @@
 						onpointerdown={handleMicPointerDown}
 						onpointerup={handleMicPointerUp}
 						onpointercancel={handleMicPointerCancel}
+						onclick={handleMicClick}
 						onkeydown={handleMicKeydown}
 						disabled={isDictationTranscribing}
 						aria-label={dictationLabel}

@@ -330,6 +330,77 @@ describe('AgentChatInput dictation', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
+	it('starts and stops from an accessibility click', async () => {
+		render(AgentChatInput);
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await fireEvent.click(mic);
+		await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+		expect(mic.getAttribute('aria-label')).toBe('Stop dictation');
+
+		advanceClock(400);
+		await fireEvent.click(mic);
+
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+	});
+
+	it('does not show a transcription error after switching chats when the request rejects', async () => {
+		let rejectFetch!: (reason?: unknown) => void;
+		fetchMock.mockImplementation(
+			() =>
+				new Promise((_resolve, reject) => {
+					rejectFetch = reject;
+				})
+		);
+
+		const { rerender } = render(AgentChatInput, { dictationScope: '/agent/a' });
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await startLatchedRecording(mic);
+		await quickTap(mic);
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+		await rerender({ dictationScope: '/agent/b' });
+		rejectFetch(new Error('network down'));
+
+		await waitFor(() =>
+			expect(mic.getAttribute('aria-label')).toBe('Hold to dictate, tap to lock')
+		);
+		expect(
+			screen.queryByText("Couldn't transcribe. Check microphone access and try again.")
+		).toBeNull();
+	});
+
+	it('does not show an API error after switching chats', async () => {
+		let resolveFetch!: (value: unknown) => void;
+		fetchMock.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+		);
+
+		const { rerender } = render(AgentChatInput, { dictationScope: '/agent/a' });
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await startLatchedRecording(mic);
+		await quickTap(mic);
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+		await rerender({ dictationScope: '/agent/b' });
+		resolveFetch(jsonResponse({ message: 'upstream failed' }, 502));
+
+		await waitFor(() =>
+			expect(mic.getAttribute('aria-label')).toBe('Hold to dictate, tap to lock')
+		);
+		expect(
+			screen.queryByText("Couldn't transcribe. Check microphone access and try again.")
+		).toBeNull();
+	});
+
 	it('inserts the transcript at the captured caret', async () => {
 		render(AgentChatInput);
 

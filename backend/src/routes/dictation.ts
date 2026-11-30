@@ -18,8 +18,21 @@ import {
 
 const router = Router();
 
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+const MAX_OPUS_AUDIO_BYTES = 1.5 * 1024 * 1024;
+const MAX_COMPRESSED_AUDIO_BYTES = 2.5 * 1024 * 1024;
+const MAX_PCM_AUDIO_BYTES = 5 * 1024 * 1024;
 const MAX_DURATION_MS = 150_000;
+
+const PCM_AUDIO_TYPES = new Set([
+	'audio/wav',
+	'audio/x-wav',
+	'audio/wave',
+	'audio/flac',
+	'audio/x-flac'
+]);
+
+const OPUS_AUDIO_TYPES = new Set(['audio/webm', 'video/webm', 'audio/ogg']);
 
 const AUDIO_TYPES: Record<string, string> = {
 	'audio/webm': 'webm',
@@ -94,6 +107,15 @@ router.post(
 
 		const mime = req.file.mimetype.split(';')[0].trim().toLowerCase();
 		const extension = AUDIO_TYPES[mime] ?? 'webm';
+		const maxBytes = PCM_AUDIO_TYPES.has(mime)
+			? MAX_PCM_AUDIO_BYTES
+			: OPUS_AUDIO_TYPES.has(mime)
+				? MAX_OPUS_AUDIO_BYTES
+				: MAX_COMPRESSED_AUDIO_BYTES;
+		if (req.file.size > maxBytes) {
+			res.status(413).json({ message: 'Audio is too large for dictation.' });
+			return;
+		}
 
 		let durationMs: number | null = null;
 		try {

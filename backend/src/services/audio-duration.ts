@@ -213,10 +213,10 @@ function loadMusicMetadata(): Promise<MusicMetadataModule> {
 export async function getAudioDurationMs(buffer: Buffer, mimeType: string): Promise<number | null> {
 	const mime = mimeType.split(';')[0].trim().toLowerCase();
 
-	if (mime === 'audio/webm' || mime === 'video/webm') {
-		const webm = webmDurationMs(buffer);
-		if (webm !== null) return webm;
-	}
+	// Probe the container header, not the client-declared MIME type. A WebM
+	// file labelled audio/ogg must still use the cluster timeline.
+	const webm = webmDurationMs(buffer);
+	if (webm !== null) return webm;
 
 	try {
 		const metadata = await loadMusicMetadata();

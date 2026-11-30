@@ -81,6 +81,12 @@ describe('getAudioDurationMs', () => {
 		expect(duration!).toBeGreaterThan(1_500);
 	});
 
+	test('detects WebM even when labelled as another audio type', async () => {
+		const duration = await getAudioDurationMs(webmFixture, 'audio/ogg');
+		expect(duration).not.toBeNull();
+		expect(duration!).toBeGreaterThan(1_500);
+	});
+
 	test('reads WAV metadata', async () => {
 		const duration = await getAudioDurationMs(silentWav(1), 'audio/wav');
 		expect(duration).not.toBeNull();
