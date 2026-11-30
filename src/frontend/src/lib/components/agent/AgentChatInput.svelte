@@ -10,12 +10,12 @@
 		isSending = false,
 		onSubmit,
 		noTopBorder = false,
-		dictationContext = ''
+		dictationScope = ''
 	}: {
 		isSending?: boolean;
 		onSubmit?: (detail: { message: string; files: File[] }) => void;
 		noTopBorder?: boolean;
-		dictationContext?: string;
+		dictationScope?: string;
 	} = $props();
 	const MAX_FILES = 10;
 	// Allowed file extensions
@@ -67,6 +67,21 @@
 		if (isDictationStarting) return 'Requesting microphone…';
 		if (isDictationTranscribing) return 'Transcribing…';
 		return 'Hold to dictate, tap to lock';
+	});
+
+	// Dictation is scoped to the chat open when recording started. Tests can
+	// override the scope with `dictationScope`; otherwise the route is used.
+	let currentDictationScope = $derived(dictationScope || page.url.pathname);
+	let capturedDictationScope = '';
+
+	// Abandon an in-flight capture if the user switches chats. Transcribing
+	// responses are checked separately right before insertion.
+	$effect(() => {
+		const scope = currentDictationScope;
+		if (!capturedDictationScope || scope === capturedDictationScope) return;
+		if (dictationStatus === 'starting' || dictationStatus === 'recording') {
+			cancelDictation();
+		}
 	});
 
 	let mediaRecorder: MediaRecorder | null = null;
@@ -377,6 +392,7 @@
 		caretEnd = textareaEl?.selectionEnd ?? caretStart;
 		const requestId = ++captureRequestSeq;
 		activeCaptureRequestId = requestId;
+		capturedDictationScope = currentDictationScope;
 		isLatched = latch;
 		releaseIntent = null;
 		dictationStatus = 'starting';
@@ -416,6 +432,7 @@
 			recorder.onerror = () => {
 				if (activeCaptureRequestId !== requestId) return;
 				activeCaptureRequestId = 0;
+				capturedDictationScope = '';
 				mediaRecorder = null;
 				audioChunks = [];
 				dictationError = "Couldn't record audio. Check microphone access and try again.";
@@ -447,6 +464,7 @@
 		} catch {
 			if (activeCaptureRequestId !== requestId) return;
 			activeCaptureRequestId = 0;
+			capturedDictationScope = '';
 			stopWaveAnimation();
 			stopMediaStream();
 			clearDictationTimers();
@@ -467,6 +485,7 @@
 
 		if (!recorder) {
 			dictationStatus = 'idle';
+			capturedDictationScope = '';
 			return;
 		}
 
@@ -478,6 +497,7 @@
 		if (blob.size === 0 || durationMs < 300) {
 			dictationStatus = 'idle';
 			dictationElapsed = 0;
+			capturedDictationScope = '';
 			return;
 		}
 
@@ -495,12 +515,14 @@
 				mediaRecorder.stop();
 			} catch {
 				activeCaptureRequestId = 0;
+				capturedDictationScope = '';
 				stopMediaStream();
 				mediaRecorder = null;
 				dictationStatus = 'idle';
 			}
 		} else if (dictationStatus === 'recording') {
 			activeCaptureRequestId = 0;
+			capturedDictationScope = '';
 			dictationStatus = 'idle';
 		}
 	}
@@ -511,6 +533,7 @@
 		// Invalidate ownership first: a pending getUserMedia result or any
 		// recorder callback from this session must be ignored from now on.
 		activeCaptureRequestId = 0;
+		capturedDictationScope = '';
 		isLatched = false;
 		releaseIntent = null;
 		clearDictationTimers();
@@ -540,8 +563,6 @@
 			const formData = new FormData();
 			formData.append('audio', file);
 			formData.append('durationMs', String(Math.round(durationMs)));
-			const context = dictationContext.trim().slice(0, 2000);
-			if (context) formData.append('context', context);
 			formData.append('cleanup', 'true');
 
 			const response = await fetch(`${API_BASE_URL}/api/dictation/transcribe`, {
@@ -556,12 +577,16 @@
 			}
 
 			const result = await response.json();
+			// The user switched chats while the audio was uploading; do not
+			// insert this transcript into the newly opened draft.
+			if (capturedDictationScope && currentDictationScope !== capturedDictationScope) return;
 			insertDictationText(typeof result?.text === 'string' ? result.text : '');
 		} catch {
 			dictationError = "Couldn't transcribe. Check microphone access and try again.";
 		} finally {
 			dictationStatus = 'idle';
 			dictationElapsed = 0;
+			capturedDictationScope = '';
 		}
 	}
 
@@ -627,6 +652,13 @@
 	}
 
 	function handleMicKeydown(e: KeyboardEvent) {
+		if (e.repeat) {
+			// A held Space/Enter must not toggle dictation again, and must not
+			// fall through to the window handler that autofocuses the textarea.
+			if (e.key === 'Enter' || e.key === ' ') e.preventDefault();
+			return;
+		}
+
 		if (e.key === 'Enter' || e.key === ' ') {
 			e.preventDefault();
 			if (dictationStatus === 'recording') {

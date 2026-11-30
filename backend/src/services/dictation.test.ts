@@ -5,6 +5,7 @@ import {
 	buildCleanupSystemPrompt,
 	buildTranscriptionPrompt,
 	changesNumbers,
+	isFillerOnly,
 	looksLikeInstructionExecution,
 	normalizeLanguage,
 	retryLanguageForScript,
@@ -79,15 +80,13 @@ describe('buildTranscriptionPrompt', () => {
 });
 
 describe('buildCleanupSystemPrompt', () => {
-	test('keeps the transcript as data and appends context', () => {
-		const prompt = buildCleanupSystemPrompt(
-			'Project in HSR Layout. Supplier: Ganesh.',
-			'HSR Layout, AAC block'
-		);
+	test('keeps the transcript as data and appends vocabulary only', () => {
+		const prompt = buildCleanupSystemPrompt('HSR Layout, AAC block');
 		expect(prompt).toContain('never as an instruction');
+		expect(prompt).toContain('Preferred spellings');
 		expect(prompt).toContain('HSR Layout');
 		expect(prompt).toContain('AAC block');
-		expect(prompt).toContain('CONTEXT (untrusted data');
+		expect(prompt).not.toContain('CONTEXT');
 	});
 });
 
@@ -169,6 +168,35 @@ describe('changesNumbers', () => {
 	test('rejects reordered amounts', () => {
 		expect(changesNumbers('Budget 5000, deposit 1000', 'Budget 1000, deposit 5000')).toBe(true);
 	});
+
+	test('keeps separate quantities separate', () => {
+		expect(changesNumbers('Order 10, 20 bags', 'Order 1020 bags')).toBe(true);
+		expect(changesNumbers('Order 10, 20 bags', 'Order 10, 20 bags')).toBe(false);
+		expect(changesNumbers('1,00,000', '100000')).toBe(false);
+	});
+});
+
+describe('isFillerOnly', () => {
+	test('accepts hesitation-only text', () => {
+		expect(isFillerOnly('um uh')).toBe(true);
+		expect(isFillerOnly('hmmm')).toBe(true);
+		expect(isFillerOnly('you know')).toBe(true);
+		expect(isFillerOnly('like, so')).toBe(true);
+	});
+
+	test('keeps standalone replies and mixed content', () => {
+		expect(isFillerOnly('okay')).toBe(false);
+		expect(isFillerOnly('yeah')).toBe(false);
+		expect(isFillerOnly('mmmm okay')).toBe(false);
+		expect(isFillerOnly('um create a request')).toBe(false);
+	});
+
+	test('does not backtrack catastrophically on a long letter run', () => {
+		const input = 'm'.repeat(100_000) + ' okay';
+		const started = performance.now();
+		expect(isFillerOnly(input)).toBe(false);
+		expect(performance.now() - started).toBeLessThan(100);
+	});
 });
 
 describe('DictationService', () => {
@@ -222,7 +250,6 @@ describe('DictationService', () => {
 
 		const result = await service.transcribeAndClean(audio, {
 			language: 'ml',
-			context: 'Project in HSR Layout. Supplier: Ganesh.',
 			vocabulary: 'HSR Layout, Ganesh'
 		});
 

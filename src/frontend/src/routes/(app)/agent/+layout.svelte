@@ -14,24 +14,6 @@
 	let { children } = $props();
 
 	let sessionId = $derived(page.params.sessionId);
-
-	// Recent non-partial turns used as context for server-side dictation cleanup.
-	let dictationContext = $derived.by(() => {
-		const events = sessionEventsState[sessionId ?? ''] ?? [];
-		const recent: string[] = [];
-		for (let i = events.length - 1; i >= 0 && recent.length < 6; i--) {
-			const event = events[i];
-			if (event.partial) continue;
-			const text = (event.content?.parts ?? [])
-				.filter((part) => !part.thought && typeof part.text === 'string')
-				.map((part) => part.text!.trim())
-				.filter(Boolean)
-				.join(' ');
-			if (!text) continue;
-			recent.unshift(`${event.author === 'user' ? 'User' : 'Agent'}: ${text}`);
-		}
-		return recent.join('\n').slice(-2000);
-	});
 	// let sessions: ListSessionsResponse = [];
 	let isSending = $state(false);
 	let errorMessage = $state('');
@@ -109,7 +91,7 @@
 
 		<!-- Chat Input (Fixed Bottom) -->
 		<div class="z-10 shrink-0">
-			<AgentChatInput {isSending} onSubmit={handleSubmit} {dictationContext} />
+			<AgentChatInput {isSending} onSubmit={handleSubmit} dictationScope={sessionId ?? 'new'} />
 		</div>
 	</div>
 

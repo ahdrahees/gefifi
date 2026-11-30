@@ -235,6 +235,51 @@ describe('AgentChatInput dictation', () => {
 		expect(stopB).toHaveBeenCalled();
 	});
 
+	it('cancels dictation when the chat scope changes while recording', async () => {
+		const { stopTrack } = stubMediaCapture();
+		const { rerender } = render(AgentChatInput, { dictationScope: '/agent/a' });
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await startLatchedRecording(mic);
+		expect(mic.getAttribute('aria-label')).toBe('Stop dictation');
+
+		await rerender({ dictationScope: '/agent/b' });
+
+		await waitFor(() =>
+			expect(mic.getAttribute('aria-label')).toBe('Hold to dictate, tap to lock')
+		);
+		expect(stopTrack).toHaveBeenCalled();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('discards a transcript when the chat scope changes while transcribing', async () => {
+		let resolveFetch!: (value: unknown) => void;
+		fetchMock.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+		);
+
+		const { rerender } = render(AgentChatInput, { dictationScope: '/agent/a' });
+
+		const textarea = getTextarea();
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await startLatchedRecording(mic);
+		await quickTap(mic);
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+		await rerender({ dictationScope: '/agent/b' });
+		resolveFetch(jsonResponse({ text: 'there', raw: 'there', cleaned: true }));
+
+		await waitFor(() =>
+			expect(mic.getAttribute('aria-label')).toBe('Hold to dictate, tap to lock')
+		);
+		expect(textarea.value).toBe('');
+	});
+
 	it('does not move focus to the textarea when Space activates the mic', async () => {
 		render(AgentChatInput);
 
@@ -264,6 +309,25 @@ describe('AgentChatInput dictation', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }));
 		await waitFor(() => expect(textarea.readOnly).toBe(false));
+	});
+
+	it('ignores repeated Space keydowns on the mic', async () => {
+		render(AgentChatInput);
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+		const textarea = getTextarea();
+
+		mic.focus();
+		await fireEvent.keyDown(mic, { key: ' ' });
+		await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+
+		await fireEvent.keyDown(mic, { key: ' ', repeat: true });
+
+		expect(mic.getAttribute('aria-pressed')).toBe('true');
+		expect(mic.getAttribute('aria-label')).toBe('Stop dictation');
+		expect(document.activeElement).toBe(mic);
+		expect(document.activeElement).not.toBe(textarea);
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('inserts the transcript at the captured caret', async () => {

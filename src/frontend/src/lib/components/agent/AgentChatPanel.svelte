@@ -21,23 +21,6 @@
 	let artifacts = $derived(artifactsState[sessionId] ?? {});
 	let isGenerating = $derived(agentLoaders.generating[sessionId] || false);
 
-	// Recent non-partial turns used as context for server-side dictation cleanup.
-	let dictationContext = $derived.by(() => {
-		const recent: string[] = [];
-		for (let i = agentEvents.length - 1; i >= 0 && recent.length < 6; i--) {
-			const event = agentEvents[i];
-			if (event.partial) continue;
-			const text = (event.content?.parts ?? [])
-				.filter((part) => !part.thought && typeof part.text === 'string')
-				.map((part) => part.text!.trim())
-				.filter(Boolean)
-				.join(' ');
-			if (!text) continue;
-			recent.unshift(`${event.author === 'user' ? 'User' : 'Agent'}: ${text}`);
-		}
-		return recent.join('\n').slice(-2000);
-	});
-
 	let isSending = $state(false);
 	let scrollContainer: HTMLDivElement | undefined = $state();
 
@@ -241,7 +224,7 @@
 			isSending={isSending || isGenerating}
 			onSubmit={handleSubmit}
 			noTopBorder
-			{dictationContext}
+			dictationScope={inlineAgentState.sessionId ?? 'home'}
 		/>
 	</div>
 </div>

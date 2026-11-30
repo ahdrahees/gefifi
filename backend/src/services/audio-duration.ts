@@ -168,14 +168,18 @@ export function webmDurationMs(buffer: Uint8Array): number | null {
 	walk(buffer, 0, buffer.length, state);
 
 	const scaleMs = state.timecodeScale / 1_000_000;
-	if (typeof state.duration === 'number' && Number.isFinite(state.duration)) {
-		return state.duration * scaleMs;
-	}
-	if (!state.hasCluster) return null;
-
+	const declared =
+		typeof state.duration === 'number' && Number.isFinite(state.duration)
+			? state.duration * scaleMs
+			: null;
 	// MediaRecorder writes no Duration element, so use the last block time
 	// plus a margin for the final encoded frame.
-	return (state.maxTicks + 1_000) * scaleMs;
+	const parsed = state.hasCluster ? (state.maxTicks + 1_000) * scaleMs : null;
+
+	// Never trust a declared duration over the block timeline: a crafted file
+	// can claim one second while containing many minutes of audio.
+	if (declared !== null && parsed !== null) return Math.max(declared, parsed);
+	return declared ?? parsed;
 }
 
 interface MusicMetadataModule {

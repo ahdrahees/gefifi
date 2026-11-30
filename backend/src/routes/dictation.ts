@@ -8,6 +8,7 @@ import { Router, Response, NextFunction, Request } from 'express';
 import multer from 'multer';
 import { authenticateToken, AuthenticatedRequest } from '../auth';
 import { getAudioDurationMs } from '../services/audio-duration';
+import { dictationRateLimit } from './shared/dictation-rate-limit';
 import {
 	createDictationServiceFromEnv,
 	DictationConfigError,
@@ -81,6 +82,7 @@ function asString(value: unknown): string | undefined {
 router.post(
 	'/dictation/transcribe',
 	authenticateToken,
+	dictationRateLimit,
 	uploadAudio,
 	async (req: AuthenticatedRequest, res: Response) => {
 		res.setHeader('Cache-Control', 'no-store');
@@ -118,7 +120,6 @@ router.post(
 			}
 		}
 
-		const context = asString(req.body?.context);
 		const vocabulary = asString(req.body?.vocabulary);
 		const cleanup = asString(req.body?.cleanup) !== 'false';
 
@@ -130,7 +131,7 @@ router.post(
 					mimeType: req.file.mimetype,
 					filename: `dictation.${extension}`
 				},
-				{ language, context, vocabulary, cleanup }
+				{ language, vocabulary, cleanup }
 			);
 
 			res.status(200).json(result);

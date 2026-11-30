@@ -4,6 +4,34 @@ import { getAudioDurationMs, webmDurationMs } from './audio-duration';
 
 const webmFixture = readFileSync(new URL('./__fixtures__/mediarecorder.webm', import.meta.url));
 
+function vintSize(value: number): Buffer {
+	if (value < 0x7f) return Buffer.from([0x80 | value]);
+	return Buffer.from([0x40 | (value >> 8), value & 0xff]);
+}
+
+function element(id: number[], payload: Buffer): Buffer {
+	return Buffer.concat([Buffer.from(id), vintSize(payload.length), payload]);
+}
+
+function unknownElement(id: number[], payload: Buffer): Buffer {
+	return Buffer.concat([Buffer.from(id), Buffer.from([0xff]), payload]);
+}
+
+function craftedWebmWithShortDuration(): Buffer {
+	const ebml = element([0x1a, 0x45, 0xdf, 0xa3], Buffer.alloc(0));
+	const scale = element([0x2a, 0xd7, 0xb1], Buffer.from([0x0f, 0x42, 0x40]));
+	const duration = Buffer.alloc(4);
+	duration.writeFloatBE(1_000, 0);
+	const info = element(
+		[0x15, 0x49, 0xa9, 0x66],
+		Buffer.concat([scale, element([0x44, 0x89], duration)])
+	);
+	const timecode = element([0xe7], Buffer.from([0x03, 0x0d, 0x40]));
+	const cluster = unknownElement([0x1f, 0x43, 0xb6, 0x75], timecode);
+	const segment = unknownElement([0x18, 0x53, 0x80, 0x67], Buffer.concat([info, cluster]));
+	return Buffer.concat([ebml, segment]);
+}
+
 function silentWav(seconds: number): Buffer {
 	const sampleRate = 8_000;
 	const channels = 1;
@@ -39,6 +67,10 @@ describe('webmDurationMs', () => {
 	test('rejects non-WebM input', () => {
 		expect(webmDurationMs(Buffer.from('not a webm file'))).toBeNull();
 		expect(webmDurationMs(Buffer.alloc(0))).toBeNull();
+	});
+
+	test('does not trust a short declared Duration over long clusters', () => {
+		expect(webmDurationMs(craftedWebmWithShortDuration())).toBe(201_000);
 	});
 });
 
