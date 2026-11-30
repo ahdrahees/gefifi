@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { inlineAgentState } from '$lib/states/inlineAgent.svelte';
 
 	interface Props {
 		isSidebarOpen: boolean;
@@ -12,9 +14,12 @@
 	let isNewChatPage = $derived(page.url.pathname === '/agent');
 
 	async function handleNewChat() {
-		if (!isNewChatPage) {
-			await goto('/agent');
-		}
+		if (isNewChatPage) return;
+
+		// /agent redirects back to the shared inline session when one is set.
+		// Clear it first so the plus button actually opens a blank chat.
+		inlineAgentState.sessionId = null;
+		await goto(resolve('/agent'));
 	}
 </script>
 
@@ -52,6 +57,7 @@
 		<!-- Sidebar Toggle Button -->
 		<button
 			onclick={onToggleSidebar}
+			aria-expanded={isSidebarOpen}
 			class="flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 transition-colors duration-200 hover:bg-white/15 hover:text-white"
 			aria-label="Toggle Sessions Sidebar"
 			title="History"
