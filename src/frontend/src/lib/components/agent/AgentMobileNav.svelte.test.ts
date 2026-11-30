@@ -27,12 +27,19 @@ describe('AgentMobileNav', () => {
 	});
 
 	it('clears the shared inline session before navigating to a new chat', async () => {
+		let sessionIdWhenNavigating: string | null = 'not-called';
+
+		mocks.goto.mockImplementation(async () => {
+			sessionIdWhenNavigating = inlineAgentState.sessionId;
+		});
+
 		render(AgentMobileNav, { isSidebarOpen: false, onToggleSidebar: vi.fn() });
 
 		await fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
 		// /agent redirects back to inlineAgentState.sessionId, so leaving it set
-		// made the mobile plus button look like a no-op.
+		// (or clearing it after goto) made the mobile plus button look like a no-op.
+		expect(sessionIdWhenNavigating).toBeNull();
 		expect(inlineAgentState.sessionId).toBeNull();
 		expect(mocks.goto).toHaveBeenCalledWith('/agent');
 	});
