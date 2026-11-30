@@ -96,6 +96,7 @@
 	let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 	let autoStopTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastKeyboardActivationAt = 0;
+	let lastPointerActivationAt = 0;
 	let caretStart = 0;
 	let caretEnd = 0;
 
@@ -203,6 +204,7 @@
 		if (status === 415) return "This browser's audio format isn't supported.";
 		if (status === 429) return 'Dictation is busy, try again in a moment.';
 		if (status === 503) return "Dictation isn't configured.";
+		if (status === 504) return 'Dictation timed out. Try a shorter recording.';
 		return "Couldn't transcribe. Check microphone access and try again.";
 	}
 
@@ -415,9 +417,9 @@
 
 			const preferredMime = pickDictationMimeType();
 			mediaStream = stream;
-			const recorder = preferredMime
-				? new MediaRecorder(stream, { mimeType: preferredMime })
-				: new MediaRecorder(stream);
+			const recorderOptions: MediaRecorderOptions = { audioBitsPerSecond: 64_000 };
+			if (preferredMime) recorderOptions.mimeType = preferredMime;
+			const recorder = new MediaRecorder(stream, recorderOptions);
 
 			mediaRecorder = recorder;
 			audioChunks = [];
@@ -623,6 +625,7 @@
 	}
 
 	function handleMicPointerDown(e: PointerEvent) {
+		lastPointerActivationAt = Date.now();
 		if (dictationStatus === 'transcribing') return;
 		if (dictationStatus === 'recording') {
 			if (isLatched) stopRecordingAndTranscribe();
@@ -640,6 +643,7 @@
 	}
 
 	function handleMicPointerUp() {
+		lastPointerActivationAt = Date.now();
 		if (dictationStatus === 'starting') {
 			releaseIntent = Date.now() - pressStartedAt < DICTATION_LONG_PRESS_MS ? 'latch' : 'stop';
 			return;
@@ -683,6 +687,7 @@
 	function handleMicClick(e: MouseEvent) {
 		// Pointer/touch activation is already handled by pointerdown/up.
 		if (e.detail > 0) return;
+		if (Date.now() - lastPointerActivationAt < 500) return;
 		// Keyboard Enter/Space is handled in keydown; ignore its synthetic click.
 		if (Date.now() - lastKeyboardActivationAt < 500) return;
 

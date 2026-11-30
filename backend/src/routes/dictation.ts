@@ -52,7 +52,15 @@ const AUDIO_TYPES: Record<string, string> = {
 
 const dictationUpload = multer({
 	storage: multer.memoryStorage(),
-	limits: { fileSize: MAX_AUDIO_BYTES, files: 1 },
+	limits: {
+		fileSize: MAX_AUDIO_BYTES,
+		files: 1,
+		// durationMs, language, vocabulary, cleanup
+		fields: 4,
+		// one file + four fields
+		parts: 5,
+		fieldSize: 8 * 1024
+	},
 	fileFilter: (_req, file, callback) => {
 		const mime = file.mimetype.split(';')[0].trim().toLowerCase();
 		if (AUDIO_TYPES[mime]) {
@@ -72,8 +80,13 @@ function uploadAudio(req: Request, res: Response, next: NextFunction): void {
 			return;
 		}
 
-		if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
-			res.status(413).json({ message: 'Audio is too long. Keep dictation under 2 minutes.' });
+		if (
+			error instanceof multer.MulterError &&
+			['LIMIT_FILE_SIZE', 'LIMIT_FIELD_VALUE', 'LIMIT_PART_COUNT', 'LIMIT_FIELD_COUNT'].includes(
+				error.code
+			)
+		) {
+			res.status(413).json({ message: 'Audio request is too large.' });
 			return;
 		}
 
@@ -128,7 +141,7 @@ router.post(
 			return;
 		}
 		if (durationMs > MAX_DURATION_MS) {
-			res.status(400).json({ message: 'Audio is too long. Keep dictation under 2 minutes.' });
+			res.status(413).json({ message: 'Audio is too long. Keep dictation under 2 minutes.' });
 			return;
 		}
 

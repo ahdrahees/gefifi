@@ -461,4 +461,20 @@ describe('AgentChatInput dictation', () => {
 			expect(screen.getByText('Dictation is busy, try again in a moment.')).toBeTruthy()
 		);
 	});
+
+	it('maps a 504 timeout to a specific message', async () => {
+		fetchMock.mockResolvedValue(jsonResponse({ message: 'timeout' }, 504));
+		render(AgentChatInput);
+
+		const mic = screen.getByRole('button', { name: 'Hold to dictate, tap to lock' });
+
+		await startLatchedRecording(mic);
+		await quickTap(mic);
+
+		await waitFor(() =>
+			expect(
+				screen.getByText('Dictation timed out. Try a shorter recording.')
+			).toBeTruthy()
+		);
+	});
 });
