@@ -5,7 +5,7 @@
 
 ## 1. The story
 
-You are a contractor with a site in HSR Layout. You need 50 bags of OPC 53 cement by Friday. Instead of calling five suppliers and chasing WhatsApp quotes, you tell the agent. It prepares the request, you confirm, suppliers quote, you compare, you accept, and the contract is drafted.
+You are a contractor with a site in HSR Layout. You need 50 bags of OPC 53 cement by Friday. Instead of calling five suppliers and chasing WhatsApp quotes, you tell the agent. It prepares the request, you confirm, suppliers quote, you compare, you accept, and the contract is drafted and signed.
 
 The point: **the agent does the paperwork; the contractor makes the decisions.**
 
@@ -37,11 +37,16 @@ Before the demo:
 | 5:00 | Supplier | Submit a second quote: ₹25,200; 5 days; 100% on delivery. | “Two quotes, same supplier or two suppliers—both are comparable.” |
 | 6:30 | Customer | Ask: “Compare the quotes for my cement request and recommend the best.” | “The agent reads both quotes and explains the trade-off.” |
 | 7:30 | Customer | Ask: “Accept the ₹24,500 quote.” Show the **Accept quote** card. Press **Accept quote**. | “The agent proposes; I commit. One quote is accepted, the other is rejected, the request is contracted.” |
-| 9:00 | Customer | Open the request; show status **contracted**. | “No spreadsheet, no status meeting.” |
-| 10:00 | Customer | Ask the agent to draft a message to the supplier. Show the **Send message** card. Do not press Send unless needed. | “Even messages are drafts until I send them.” |
-| 11:00 | Founder | Close | “The agent handles the busywork. You keep control of price, scope, and commitment.” |
+| 8:30 | Customer | Open the request → **Contract**. Fill scope, amount, payment terms, dates. Press **Create Contract Draft**. | “The commercial terms become one agreement, not a chat thread.” |
+| 9:30 | Customer | Press **Sign Contract** → **Confirm Sign**. | “I sign first; the supplier still has to sign.” |
+| 10:00 | Supplier | Open **Contracts** → the new contract → **Sign Contract** → **Confirm Sign**. | “Both signatures are on the same record. The contract is active.” |
+| 10:30 | Customer | Show the active contract and the request status **contracted**. | “No spreadsheet, no status meeting.” |
+| 11:00 | Customer | Ask the agent to draft a message to the supplier. Show the **Send message** card. Do not press Send unless needed. | “Even messages are drafts until I send them.” |
+| 11:30 | Founder | Close | “The agent handles the busywork. You keep control of price, scope, and commitment.” |
 
 **If the supplier flow is slow:** pre-create the two quotes before the demo and start at 6:30. Do not skip the customer approval/acceptance steps—those are the point.
+
+**Contract shortcut:** if contract creation or signing is slow, show the already-signed QA contract instead of creating a new one. Do not skip the acceptance step.
 
 **Do not demo:** old voice notes, logout/re-login, deep links copied from chat, contract revisions/PDF. These are accepted risks in §5.
 
@@ -82,7 +87,7 @@ Each slot needs:
 3. Start a **New chat** for the next contractor.
 4. Use a fresh request title per contractor (`TEST` prefix is fine internally; rename for a real project).
 
-Do not reuse a contracted request. Do not edit Firestore by hand.
+**The signed contract remains.** A contract signed during the demo is an immutable record and is not deleted by cancelling the request. Leave it as the demo record and use a fresh request for the next contractor. Do not reuse a contracted request. Do not edit Firestore by hand.
 
 ## 7. Readiness checklist
 

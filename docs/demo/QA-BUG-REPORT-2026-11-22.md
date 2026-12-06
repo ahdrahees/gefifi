@@ -895,12 +895,59 @@ Uploading one photo in the agent chat produced an approval card with
 available.” The agent had guessed the filename because the uploaded filename was only in the UI
 message, not in the message sent to ADK.
 
-Fix (awaiting deploy verification):
+Fix (verified 6 Dec):
 
 - the frontend now sends `[Uploaded Artifact: "<filename>"]` in the agent message text;
 - the agent instruction says to use that exact filename, never guess `image.png`/`unknown`;
 - the approval card falls back to the uploaded session artifacts when a guessed name does not match.
 
+Verified on production: the card created `TEST - prod photo approval` with `agent.png` attached
+(160,885 bytes), then the test request was cancelled.
+
 Code: `src/frontend/src/lib/services/agentChat.ts`,
 `src/frontend/src/lib/components/agent/AgentApprovalCard.svelte`,
 `agents/build_assist_agent/approval.py`.
+
+---
+
+## 6 Dec demo readiness
+
+### P0 — agent model (resolved 6 Dec)
+
+Production agent turns were failing with:
+
+```text
+Model hy4-flash-free isn't included in OpenCode Go.
+```
+
+The router event was created, then the stream returned this `BadRequestError`; no assistant text and
+no tool call followed. Text-only and image turns both failed.
+
+**Resolved:** the deployed model is now `gpt-6-luna`. Production text and image turns work, and the
+photo → approval card → request with attachment path was verified end-to-end.
+
+### First contract verified
+
+Created and signed a disposable material contract on production:
+
+- request: `TEST - first contract` → `contracted`
+- contract: `b261c4cc-81dc-4c10-95e8-84c01116012b` → `signed`
+- customer and supplier both signed; contract page shows **Contract Active**
+
+The demo script now includes contract creation and two-party signing.
+
+### Verified after the model update
+
+- text turn: `ping` → `Pong! What can I help you with?`
+- image turn: the agent described an uploaded dashboard screenshot correctly
+- photo approval card: created `TEST - prod photo approval` with `agent.png` attached; request was then cancelled
+- local agent: `opencode_go/gpt-6-luna` text and image turns work through the Tailscale-served frontend
+- local approval-card limitation: a locally created approval is not in the production approval store, so cards cannot complete against the production backend; use production for the card flow
+
+### Still unverified
+
+- voice dictation with real microphone input
+- QA #42 (another provider’s active contract) with two provider logins
+- staging-specific two-party signing; the production path is verified
+- contract revision re-signing and expert-contract signing
+- 3 contractor slots and 3 contractor-specific dry runs
