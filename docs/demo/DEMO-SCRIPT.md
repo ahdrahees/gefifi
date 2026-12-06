@@ -87,7 +87,7 @@ Each slot needs:
 3. Start a **New chat** for the next contractor.
 4. Use a fresh request title per contractor (`TEST` prefix is fine internally; rename for a real project).
 
-Do not reuse a contracted request. Do not edit Firestore by hand.
+**The signed contract remains.** A contract signed during the demo is an immutable record and is not deleted by cancelling the request. Leave it as the demo record and use a fresh request for the next contractor. Do not reuse a contracted request. Do not edit Firestore by hand.
 
 ## 7. Readiness checklist
 

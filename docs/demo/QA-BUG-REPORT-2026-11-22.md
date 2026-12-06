@@ -948,5 +948,6 @@ The demo script now includes contract creation and two-party signing.
 
 - voice dictation with real microphone input
 - QA #42 (another provider’s active contract) with two provider logins
+- staging-specific two-party signing; the production path is verified
 - contract revision re-signing and expert-contract signing
 - 3 contractor slots and 3 contractor-specific dry runs
