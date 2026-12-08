@@ -59,6 +59,7 @@
 	} from '@moduix/svelte-tailwind/field';
 	import {
 		FileUpload,
+		FileUploadHiddenInput,
 		FileUploadDropzone,
 		FileUploadItemGroup,
 		FileUploadItems,
@@ -225,6 +226,10 @@
 	let acceptQuoteId = $state<string | null>(null);
 	let isAccepting = $state(false);
 	let acceptError = $state('');
+	let statusAction = $state<StatusAction | null>(null);
+	let statusDialogOpen = $state(false);
+	let statusUpdating = $state(false);
+	let statusError = $state('');
 
 	let quoteDrawerOpen = $state(false);
 	let quoteForm = $state<QuoteFormState>(blankQuoteForm());
@@ -248,6 +253,113 @@
 	const title = $derived(request?.title?.trim() || 'Untitled request');
 	const status = $derived(request?.status ?? '');
 	const statusVariant = $derived(requestStatusVariant(status));
+	type StatusAction = {
+		value: string;
+		label: string;
+		description: string;
+		destructive?: boolean;
+	};
+	const statusActions = $derived.by((): StatusAction[] => {
+		const userType = authState.user?.userType;
+		if (!request || !requestType || !userType) return [];
+
+		const actions: StatusAction[] = [];
+		const add = (action: StatusAction) => {
+			if (!actions.some((candidate) => candidate.value === action.value)) {
+				actions.push(action);
+			}
+		};
+
+		if (requestType === 'work') {
+			if (userType === 'customer') {
+				if (['open', 'in_discussion', 'awaiting_quotes'].includes(status)) {
+					add({
+						value: 'cancelled',
+						label: 'Cancel request',
+						description: 'This closes the request and stops new quotes. It cannot be undone.',
+						destructive: true
+					});
+				}
+				if (status === 'in_progress') {
+					add({
+						value: 'completed',
+						label: 'Accept completion',
+						description: 'This marks the work as completed and closes the active request.'
+					});
+					add({
+						value: 'disputed',
+						label: 'Report an issue',
+						description: 'This pauses completion and marks the request as disputed.'
+					});
+				}
+			}
+
+			if (userType === 'expert') {
+				if (status === 'contracted') {
+					add({
+						value: 'in_progress',
+						label: 'Start work',
+						description: 'This tells the customer that work has started.'
+					});
+				}
+				if (status === 'in_progress') {
+					add({
+						value: 'completed',
+						label: 'Mark work completed',
+						description: 'This asks the customer to review and accept the completed work.'
+					});
+					add({
+						value: 'disputed',
+						label: 'Report an issue',
+						description: 'This pauses completion and marks the request as disputed.'
+					});
+				}
+			}
+		}
+
+		if (requestType === 'material') {
+			if (userType === 'customer') {
+				if (['open', 'quoting', 'contracted'].includes(status)) {
+					add({
+						value: 'cancelled',
+						label: 'Cancel order',
+						description: 'This closes the material request and stops further quotes or delivery.'
+					});
+				}
+				if (status === 'contracted') {
+					add({
+						value: 'completed',
+						label: 'Mark received',
+						description: 'This marks the materials as received and completes the request.'
+					});
+				}
+			}
+
+			if (userType === 'supplier') {
+				if (status === 'ordered') {
+					add({
+						value: 'contracted',
+						label: 'Accept order',
+						description: 'This confirms that you will fulfil the material order.'
+					});
+				}
+				if (status === 'contracted') {
+					add({
+						value: 'completed',
+						label: 'Mark delivered',
+						description: 'This marks the order as delivered and asks the customer to confirm.'
+					});
+					add({
+						value: 'cancelled',
+						label: 'Cancel order',
+						description: 'This closes the material request and stops delivery.'
+					});
+				}
+			}
+		}
+
+		return actions;
+	});
 	const location = $derived(
 		requestType === 'work'
 			? workRequest?.location?.trim() || ''
@@ -395,7 +507,7 @@
 	const providerActionHint = $derived.by(() => {
 		if (!isProvider) return '';
 		if (providerQuote) {
-			return `Version ${providerQuote.version ?? 1} · ${formatStatus(providerQuote.status)} · ${formatMoney(providerQuote.amount)}. Revising supersedes this quote with a new version.`;
+			return `Version ${providerQuote.version ?? 1} · ${formatStatus(providerQuote.status)} · ${formatMoney(providerQuote.amount, providerQuote.currency)}. Revising supersedes this quote with a new version.`;
 		}
 		return 'Your quote stays private to you and the customer until the request is contracted.';
 	});
@@ -523,7 +635,7 @@
 				key: `quote-${quote.id}`,
 				at: quote.submittedAt,
 				title: `Quote ${formatStatus(quote.status).toLowerCase()}`,
-				detail: `${quoteProvider(quote)} · ${formatMoney(quote.amount)}`
+				detail: `${quoteProvider(quote)} · ${formatMoney(quote.amount, quote.currency)}`
 			});
 		}
 
@@ -1059,7 +1171,7 @@
 			toast.success(isRevision ? 'Quote revised' : 'Quote submitted', {
 				description:
 					saved && saved.amount != null
-						? `${formatMoney(saved.amount)} · valid for ${parsedValidity} days`
+						? `${formatMoney(saved.amount, saved.currency)} · valid for ${parsedValidity} days`
 						: `Valid for ${parsedValidity} days`
 			});
 
@@ -1313,6 +1425,49 @@
 		void loadQuotes(id, requestType, requestSequence);
 	}
 
+	function openStatusAction(action: StatusAction): void {
+		if (statusUpdating) return;
+		statusAction = action;
+		statusError = '';
+		statusDialogOpen = true;
+	}
+
+	async function confirmStatusAction(): Promise<void> {
+		if (!statusAction || !request || !requestType || statusUpdating) return;
+
+		const nextStatus = statusAction.value;
+		statusUpdating = true;
+		statusError = '';
+
+		try {
+			if (requestType === 'work') {
+				await apiClient.updateWorkRequestStatus(request.id, nextStatus);
+			} else {
+				await apiClient.updateMaterialRequestStatus(request.id, nextStatus);
+			}
+
+			request = {
+				...request,
+				status: nextStatus,
+				updatedAt: new Date().toISOString()
+			} as WorkRequest | MaterialRequest;
+
+			statusDialogOpen = false;
+			toast.success('Request updated', {
+				description: `${statusAction.label} · ${title}`
+			});
+			statusAction = null;
+
+			if (id) {
+				void loadContract(id, requestType, requestSequence);
+			}
+		} catch (error: unknown) {
+			statusError = errorText(error, 'Could not update this request.');
+		} finally {
+			statusUpdating = false;
+		}
+	}
+
 	async function refreshQuotesAfterAccept(sequence: number): Promise<void> {
 		if (!id || !requestType) return;
 
@@ -1383,7 +1538,7 @@
 			compareOpen = false;
 
 			toast.success('Quote accepted', {
-				description: `${quoteProvider(target)} · ${formatMoney(target.amount)}. Other quotes were rejected.`
+				description: `${quoteProvider(target)} · ${formatMoney(target.amount, target.currency)}. Other quotes were rejected.`
 			});
 
 			if (id && requestType) {
@@ -1581,6 +1736,20 @@
 				</div>
 
 				<div class="flex shrink-0 flex-wrap gap-2">
+					{#each statusActions as action (action.value)}
+						<Button
+							variant="outline"
+							class={action.destructive ? 'btn-secondary text-danger-ink' : 'btn-secondary'}
+							onclick={() => openStatusAction(action)}
+						>
+							{#if action.destructive}
+								<WarningCircleIcon aria-hidden="true" />
+							{:else}
+								<CheckCircleIcon aria-hidden="true" />
+							{/if}
+							{action.label}
+						</Button>
+					{/each}
 					{#if isCustomer && status === 'open'}
 						<Button variant="outline" class="btn-secondary">
 							{#snippet asChild(props)}
@@ -1821,11 +1990,12 @@
 								<AlertDescription>
 									{#if isCustomer}
 										{quoteProvider(acceptedQuote)} was selected for
-										{formatMoney(acceptedQuote.amount)}. All other quotes for this request were
-										rejected, and the request is contracted.
+										{formatMoney(acceptedQuote.amount, acceptedQuote.currency)}. All other quotes
+										for this request were rejected, and the request is contracted.
 									{:else}
 										This request is contracted. {quoteProvider(acceptedQuote)} was selected for {formatMoney(
-											acceptedQuote.amount
+											acceptedQuote.amount,
+											acceptedQuote.currency
 										)}.
 									{/if}
 								</AlertDescription>
@@ -1933,7 +2103,7 @@
 											</span>
 										</TableCell>
 										<TableCell numeric>
-											<span class="data-value">{formatMoney(quote.amount)}</span>
+											<span class="data-value">{formatMoney(quote.amount, quote.currency)}</span>
 										</TableCell>
 										<TableCell>
 											<span class="data-value whitespace-nowrap">{quoteValidity(quote)}</span>
@@ -2070,7 +2240,7 @@
 															<div class="px-3 py-2">
 																<dt class="eyebrow-mono">Amount</dt>
 																<dd class="data-value-lg text-ink break-words">
-																	{formatMoney(quote.amount)}
+																	{formatMoney(quote.amount, quote.currency)}
 																</dd>
 																{#if quote.amount == null}
 																	<p class="caption text-muted-foreground">Amount not provided</p>
@@ -2216,6 +2386,75 @@
 							</DrawerPositioner>
 						</Drawer>
 
+						<Dialog bind:open={statusDialogOpen}>
+							<DialogBackdrop />
+							<DialogPositioner>
+								<DialogContent size="sm">
+									<DialogHeader>
+										<DialogTitle class="display-sm"
+											>{statusAction?.label ?? 'Update request'}</DialogTitle
+										>
+										<DialogCloseIcon />
+										<DialogDescription class="body-sm">
+											{statusAction?.description ?? 'Review this change before confirming.'}
+										</DialogDescription>
+									</DialogHeader>
+									<DialogBody class="space-y-3">
+										<Alert status={statusAction?.destructive ? 'warning' : 'info'}>
+											<AlertIndicator>
+												{#if statusAction?.destructive}
+													<WarningCircleIcon aria-hidden="true" />
+												{:else}
+													<CheckCircleIcon aria-hidden="true" />
+												{/if}
+											</AlertIndicator>
+											<AlertContent>
+												<AlertTitle>{title}</AlertTitle>
+												<AlertDescription>
+													{statusAction?.destructive
+														? 'This changes the request for everyone involved.'
+														: `The request will move to ${formatStatus(statusAction?.value ?? '')}.`}
+												</AlertDescription>
+											</AlertContent>
+										</Alert>
+										{#if statusError}
+											<Alert status="error">
+												<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+												<AlertContent>
+													<AlertTitle>Could not update this request</AlertTitle>
+													<AlertDescription>{statusError}</AlertDescription>
+												</AlertContent>
+											</Alert>
+										{/if}
+									</DialogBody>
+									<DialogFooter>
+										<DialogCloseTrigger>
+											{#snippet asChild(props)}
+												<Button
+													{...props()}
+													variant="outline"
+													class="btn-secondary"
+													disabled={statusUpdating}
+												>
+													Cancel
+												</Button>
+											{/snippet}
+										</DialogCloseTrigger>
+										<Button
+											variant={statusAction?.destructive ? 'outline' : 'default'}
+											class={statusAction?.destructive ? 'text-danger-ink' : ''}
+											onclick={confirmStatusAction}
+											loading={statusUpdating}
+											loadingText="Updating"
+											disabled={!statusAction || statusUpdating}
+										>
+											{statusAction?.label ?? 'Confirm'}
+										</Button>
+									</DialogFooter>
+								</DialogContent>
+							</DialogPositioner>
+						</Dialog>
+
 						<Dialog bind:open={acceptDialogOpen}>
 							<DialogBackdrop />
 							<DialogPositioner>
@@ -2259,7 +2498,7 @@
 												<div>
 													<dt class="eyebrow-mono">Amount</dt>
 													<dd class="data-value-lg text-ink">
-														{formatMoney(acceptTarget.amount)}
+														{formatMoney(acceptTarget.amount, acceptTarget.currency)}
 													</dd>
 												</div>
 												{#if acceptTarget.title?.trim()}
@@ -2532,6 +2771,7 @@
 										disabled={isSubmittingQuote}
 										class="w-full"
 									>
+										<FileUploadHiddenInput />
 										<FileUploadLabel class="body-sm-strong">
 											Attachments
 											<span class="text-muted-foreground font-normal">(optional)</span>

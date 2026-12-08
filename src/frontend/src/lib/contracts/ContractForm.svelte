@@ -29,6 +29,7 @@
 	} from '@moduix/svelte-tailwind/field';
 	import {
 		FileUpload,
+		FileUploadHiddenInput,
 		FileUploadDropzone,
 		FileUploadItemGroup,
 		FileUploadItems,
@@ -717,6 +718,7 @@
 				disabled={submitting}
 				class="w-full"
 			>
+				<FileUploadHiddenInput />
 				<FileUploadLabel class="body-sm-strong">
 					Add files
 					<span class="text-muted-foreground font-normal">(optional)</span>

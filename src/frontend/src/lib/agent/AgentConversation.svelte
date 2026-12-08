@@ -148,6 +148,7 @@
 				message: cause instanceof Error && cause.message ? cause.message : 'Please try again.'
 			};
 			toast.error('Gefifi could not respond', { description: message });
+			throw cause;
 		} finally {
 			sending = false;
 		}

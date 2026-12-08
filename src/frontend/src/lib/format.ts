@@ -8,8 +8,31 @@
 const inr = new Intl.NumberFormat('en-IN', {
 	style: 'currency',
 	currency: 'INR',
-	maximumFractionDigits: 0
+	minimumFractionDigits: 0,
+	maximumFractionDigits: 2
 });
+
+const moneyFormatters = new Map<string, Intl.NumberFormat>([['INR', inr]]);
+
+function moneyFormatter(currency: string): Intl.NumberFormat {
+	const code = currency.trim().toUpperCase() || 'INR';
+	const cached = moneyFormatters.get(code);
+	if (cached) return cached;
+
+	try {
+		const formatter = new Intl.NumberFormat('en-IN', {
+			style: 'currency',
+			currency: code,
+			minimumFractionDigits: 0,
+			maximumFractionDigits: 2
+		});
+		moneyFormatters.set(code, formatter);
+		return formatter;
+	} catch {
+		moneyFormatters.set(code, inr);
+		return inr;
+	}
+}
 
 const number = new Intl.NumberFormat('en-IN');
 
@@ -57,10 +80,10 @@ function toNumber(value: number | string | null | undefined): number | null {
 	return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** ₹1,45,000. Use for totals and budgets. */
-export function formatMoney(value: number | string | null | undefined): string {
+/** ₹1,45,000 or US$5,000. Defaults to INR for budgets and contracts. */
+export function formatMoney(value: number | string | null | undefined, currency = 'INR'): string {
 	const amount = toNumber(value);
-	return amount === null ? '—' : inr.format(amount);
+	return amount === null ? '—' : moneyFormatter(currency).format(amount);
 }
 
 /** 1,45,000. Use for counts and quantities. */

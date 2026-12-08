@@ -207,7 +207,7 @@
 	const canRequestRevision = $derived(
 		Boolean(
 			contract &&
-				isCurrentUserCustomer &&
+				isParticipant &&
 				(contract.status === 'draft' || contract.status === 'awaiting_signatures')
 		)
 	);

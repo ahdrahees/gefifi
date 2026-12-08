@@ -178,6 +178,7 @@ export type Message = {
 	requestId?: string; // Request ID for quote messages
 	requestType?: 'work' | 'material'; // Request type for quote messages
 	quoteAmount?: number; // Quote amount for quote messages
+	quoteCurrency?: string; // Currency for quote amount
 	quoteValidity?: string; // Quote validity date for quote messages
 	quoteTitle?: string; // Quote title for quote messages
 	// Message type for different message formats
@@ -350,6 +351,7 @@ export type QuoteMessage = Message & {
 	requestId: string;
 	requestType: 'work' | 'material';
 	quoteAmount?: number;
+	quoteCurrency?: string;
 	quoteValidity?: string;
 	quoteTitle?: string;
 };

@@ -3,6 +3,7 @@
 	import { Button } from '@moduix/svelte-tailwind/button';
 	import {
 		FileUpload,
+		FileUploadHiddenInput,
 		FileUploadTrigger,
 		type FileUploadFileRejectDetails
 	} from '@moduix/svelte-tailwind/file-upload';
@@ -297,6 +298,7 @@
 				}}
 				disabled={disabled || isPreparing}
 			>
+				<FileUploadHiddenInput />
 				<FileUploadTrigger>
 					{#snippet asChild(props)}
 						<Button

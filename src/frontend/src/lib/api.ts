@@ -1,7 +1,14 @@
 import { browser } from '$app/environment';
 import { getAuthState, type AuthUser } from './states/auth.svelte'; // AuthUser is re-exported alongside the auth state
 import { API_BASE_URL } from './config';
-import type { Chat, Message, MessagesResponse, UserInterestResponse, Contract } from './types';
+import type {
+	Chat,
+	Message,
+	MessagesResponse,
+	UserInterestResponse,
+	Contract,
+	Attachment
+} from './types';
 
 // Access VITE_API_URL (set in .env file at the root of the SvelteKit project, e.g., gefifi-2/frontend/.env or gefifi-2/.env)
 
@@ -158,6 +165,7 @@ export interface MaterialRequestData {
 	deliveryDate?: string;
 	linkedWorkRequestId?: string;
 	expirationDate?: string;
+	attachments?: Attachment[];
 	items: {
 		itemName: string;
 		quantity: string;

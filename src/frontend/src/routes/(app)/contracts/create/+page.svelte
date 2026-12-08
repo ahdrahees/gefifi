@@ -147,7 +147,7 @@
 
 		const parts = [`Accepted quote: ${quote.title?.trim() || 'Quote'}.`];
 		if (quote.amount !== undefined && quote.amount !== null) {
-			parts.push(`Agreed value ${formatMoney(quote.amount)}.`);
+			parts.push(`Agreed value ${formatMoney(quote.amount, quote.currency)}.`);
 		}
 		if (quote.validityDays) {
 			parts.push(`Quote validity ${quote.validityDays} days.`);
@@ -883,7 +883,7 @@
 				<div>
 					<p class="eyebrow-mono">Accepted quote</p>
 					<p class="data-value text-ink mt-1">
-						{acceptedQuote ? formatMoney(acceptedQuote.amount) : 'No quote amount'}
+						{acceptedQuote ? formatMoney(acceptedQuote.amount, acceptedQuote.currency) : 'No quote amount'}
 					</p>
 					<p class="caption text-muted-foreground">
 						{acceptedQuote?.title?.trim() || 'Direct contract link'}

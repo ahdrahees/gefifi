@@ -24,6 +24,7 @@
 	import {
 		ArrowDownIcon,
 		ArrowLeftIcon,
+		ArrowUpIcon,
 		ChatsCircleIcon,
 		ClipboardTextIcon,
 		SparkleIcon,
@@ -72,13 +73,13 @@
 	let pending = $state<PendingEntry[]>([]);
 	let isLoading = $state(true);
 	let messagesLoading = $state(true);
+	let loadingEarlier = $state(false);
 	let loadError = $state('');
 	let loadStatus = $state<number | null>(null);
 	let messagesError = $state('');
 	let messagesErrorStatus = $state<number | null>(null);
 	let messageTotal = $state(0);
-	let messageOffset = 0;
-	let totalResolved = false;
+	let messageOffset = $state(0);
 	let isAtBottom = $state(true);
 	let messagesEl: HTMLDivElement | undefined = $state();
 
@@ -167,33 +168,64 @@
 
 	/**
 	 * The API paginates oldest-first, so a plain GET returns the first page of a
-	 * long thread. Resolve the total first, then keep the newest window loaded.
+	 * long thread. Always reconcile against the newest window; `messageOffset`
+	 * separately tracks how far back the user has loaded.
 	 */
 	async function fetchMessageWindow(resetOffset: boolean): Promise<MessagesResponse> {
-		if (resetOffset || !totalResolved) {
-			const head = await apiClient.getChatMessages(chatId, { limit: 1 });
-			messageTotal = head.totalCount;
-			messageOffset = Math.max(0, head.totalCount - MESSAGE_WINDOW);
-			totalResolved = true;
-		}
-
 		let response = await apiClient.getChatMessages(chatId, {
 			limit: MESSAGE_WINDOW,
-			offset: messageOffset
+			offset: Math.max(0, messageTotal - MESSAGE_WINDOW)
 		});
 
-		const nextOffset = Math.max(0, response.totalCount - MESSAGE_WINDOW);
-		if (nextOffset !== messageOffset) {
-			messageOffset = nextOffset;
+		const newestOffset = Math.max(0, response.totalCount - MESSAGE_WINDOW);
+		if (newestOffset !== Math.max(0, messageTotal - MESSAGE_WINDOW)) {
 			response = await apiClient.getChatMessages(chatId, {
 				limit: MESSAGE_WINDOW,
-				offset: messageOffset
+				offset: newestOffset
 			});
 		}
 
-		messageOffset = Math.max(0, response.totalCount - MESSAGE_WINDOW);
 		messageTotal = response.totalCount;
+		if (resetOffset || messageOffset >= newestOffset) {
+			messageOffset = newestOffset;
+		}
 		return response;
+	}
+
+	async function loadEarlierMessages(): Promise<void> {
+		if (loadingEarlier || messageOffset <= 0) return;
+
+		loadingEarlier = true;
+		const element = messagesEl;
+		const previousHeight = element?.scrollHeight ?? 0;
+		const previousTop = element?.scrollTop ?? 0;
+
+		try {
+			const limit = Math.min(MESSAGE_WINDOW, messageOffset);
+			const offset = messageOffset - limit;
+			const response = await apiClient.getChatMessages(chatId, { limit, offset });
+
+			if (destroyed) return;
+
+			const earlier = response.messages ?? [];
+			const combined = new Map(serverMessages.map((message) => [message.id, message]));
+			for (const message of earlier) combined.set(message.id, message);
+			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
+			messageOffset = offset;
+			messageTotal = response.totalCount;
+			messagesError = '';
+			messagesErrorStatus = null;
+
+			await tick();
+			if (element) {
+				element.scrollTop = element.scrollHeight - previousHeight + previousTop;
+			}
+		} catch (error: unknown) {
+			messagesError = errorText(error, 'Could not load earlier messages.');
+			messagesErrorStatus = errorStatusOf(error);
+		} finally {
+			loadingEarlier = false;
+		}
 	}
 
 	function errorText(error: unknown, fallback: string): string {
@@ -220,7 +252,6 @@
 		messagesErrorStatus = null;
 		messageOffset = 0;
 		messageTotal = 0;
-		totalResolved = false;
 
 		const [chatResult, messagesResult] = await Promise.allSettled([
 			apiClient.getChatById(chatId),
@@ -277,7 +308,9 @@
 			if (destroyed) return;
 
 			const next = sortMessages(response.messages ?? []);
-			serverMessages = mergeServerMessages(serverMessages, next);
+			const combined = new Map(serverMessages.map((message) => [message.id, message]));
+			for (const message of next) combined.set(message.id, message);
+			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
 			messagesError = '';
 			messagesErrorStatus = null;
 
@@ -850,6 +883,21 @@
 						</Empty>
 					</div>
 				{:else}
+					{#if messageOffset > 0}
+						<div class="flex justify-center pb-1">
+							<Button
+								size="sm"
+								variant="outline"
+								class="btn-secondary"
+								loading={loadingEarlier}
+								loadingText="Loading"
+								onclick={() => void loadEarlierMessages()}
+							>
+								<ArrowUpIcon aria-hidden="true" />
+								Load earlier messages
+							</Button>
+						</div>
+					{/if}
 					{#if messageTotal > serverMessages.length && serverMessages.length > 0}
 						<p class="caption text-muted-foreground pb-1 text-center">
 							Showing the latest {serverMessages.length} of {messageTotal} messages.

@@ -37,6 +37,15 @@
 		FieldLabel,
 		FieldRequiredIndicator
 	} from '@moduix/svelte-tailwind/field';
+	import {
+		FileUpload,
+		FileUploadDropzone,
+		FileUploadHiddenInput,
+		FileUploadItemGroup,
+		FileUploadItems,
+		FileUploadLabel,
+		type FileUploadFileRejectDetails
+	} from '@moduix/svelte-tailwind/file-upload';
 	import { Input } from '@moduix/svelte-tailwind/input';
 	import {
 		InputGroup,
@@ -67,10 +76,10 @@
 		WrenchIcon
 	} from 'phosphor-svelte';
 	import apiClient, { ApiError, type WorkRequestResponse } from '$lib/api';
-	import { formatStatus } from '$lib/format';
+	import { formatFileSize, formatStatus } from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
 	import { safeUrl } from '$lib/safeUrl';
-	import type { MaterialRequest, WorkRequest } from '$lib/types';
+	import type { Attachment, MaterialRequest, WorkRequest } from '$lib/types';
 
 	type RequestType = 'work' | 'material';
 
@@ -348,7 +357,54 @@
 		requestType === 'material' && request ? (request as MaterialRequest) : null
 	);
 	const existingImages = $derived(workRequest?.images ?? []);
-	const attachmentCount = $derived(materialRequest?.attachments?.length ?? 0);
+	const existingAttachments = $derived(materialRequest?.attachments ?? []);
+
+	const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/gif';
+	const ATTACHMENT_ACCEPT =
+		'image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.dwg,.dxf';
+	const MAX_PHOTOS = 5;
+	const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+	const MAX_FILES = 10;
+	const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+	let newPhotos = $state<File[]>([]);
+	let removedImages = $state<string[]>([]);
+	let photoError = $state('');
+	let newAttachments = $state<File[]>([]);
+	let removedAttachments = $state<string[]>([]);
+	let attachmentError = $state('');
+
+	const keptImages = $derived(existingImages.filter((image) => !removedImages.includes(image)));
+	const keptAttachments = $derived(
+		existingAttachments.filter((file) => !removedAttachments.includes(file.filePath))
+	);
+
+	function handlePhotoReject(details: FileUploadFileRejectDetails): void {
+		const errors = details.files.flatMap((rejection) => rejection.errors);
+		if (errors.includes('TOO_MANY_FILES')) photoError = `Add at most ${MAX_PHOTOS} photos.`;
+		else if (errors.includes('FILE_TOO_LARGE')) photoError = 'Each photo must be 10 MB or smaller.';
+		else photoError = 'Some photos could not be added. Use JPEG, PNG, WebP, or GIF.';
+	}
+
+	function handleAttachmentReject(details: FileUploadFileRejectDetails): void {
+		const errors = details.files.flatMap((rejection) => rejection.errors);
+		if (errors.includes('TOO_MANY_FILES')) attachmentError = `Add at most ${MAX_FILES} files.`;
+		else if (errors.includes('FILE_TOO_LARGE'))
+			attachmentError = 'Each file must be 25 MB or smaller.';
+		else attachmentError = 'Some files could not be added. Check the type and size.';
+	}
+
+	function toggleImage(image: string): void {
+		removedImages = removedImages.includes(image)
+			? removedImages.filter((value) => value !== image)
+			: [...removedImages, image];
+	}
+
+	function toggleAttachment(filePath: string): void {
+		removedAttachments = removedAttachments.includes(filePath)
+			? removedAttachments.filter((value) => value !== filePath)
+			: [...removedAttachments, filePath];
+	}
 
 	const isCustomer = $derived(authState.user?.userType === 'customer');
 	const isOwner = $derived(
@@ -420,6 +476,12 @@
 	function hydrateForms(type: RequestType, data: WorkRequest | MaterialRequest): void {
 		attempted = false;
 		submitError = null;
+		newPhotos = [];
+		removedImages = [];
+		photoError = '';
+		newAttachments = [];
+		removedAttachments = [];
+		attachmentError = '';
 
 		if (type === 'work') {
 			const work = data as WorkRequest;
@@ -591,6 +653,17 @@
 		submitError = { status: 0, message: messageFor(cause, fallback) };
 	}
 
+	async function uploadWorkPhotos(files: File[]): Promise<string[]> {
+		const paths: string[] = [];
+		for (const file of files) {
+			const formData = new FormData();
+			formData.append('file', file);
+			const uploaded = await apiClient.uploadFile(formData);
+			if (uploaded.filePath) paths.push(uploaded.filePath);
+		}
+		return paths;
+	}
+
 	async function saveWorkRequest(): Promise<void> {
 		const current = request;
 		if (!current || requestType !== 'work') return;
@@ -599,6 +672,7 @@
 		submitError = null;
 
 		try {
+			const uploadedPhotos = newPhotos.length > 0 ? await uploadWorkPhotos(newPhotos) : [];
 			const expectedCost = parseCost(workForm.expectedCost);
 			const payload: Parameters<typeof apiClient.updateWorkRequest>[1] = {
 				title: workForm.title.trim(),
@@ -607,12 +681,11 @@
 				category: workForm.category.trim() || 'Other',
 				timeline: workForm.timeline.trim(),
 				materialsSuggested: workForm.materialsSuggested.trim(),
-				expirationDate: draftDate(workForm.expirationDate)
+				expirationDate: draftDate(workForm.expirationDate),
+				images: [...keptImages, ...uploadedPhotos]
 			};
 			if (expectedCost !== null) payload.expectedCost = expectedCost;
 
-			// Photos are not part of this payload; the update keeps the existing
-			// images so this form cannot drop them.
 			await apiClient.updateWorkRequest(current.id, payload);
 
 			toast.success('Work request updated', {
@@ -634,6 +707,18 @@
 		submitError = null;
 
 		try {
+			let uploadedAttachments: Attachment[] = [];
+			if (newAttachments.length > 0) {
+				const formData = new FormData();
+				for (const file of newAttachments) formData.append('files', file);
+				const uploaded = await apiClient.uploadEntityAttachments(
+					'material-requests',
+					current.id,
+					formData
+				);
+				uploadedAttachments = uploaded.attachments ?? [];
+			}
+
 			const payload: Parameters<typeof apiClient.updateMaterialRequest>[1] = {
 				title: materialForm.title.trim(),
 				description: materialForm.description.trim(),
@@ -641,6 +726,7 @@
 				deliveryDate: draftDate(materialForm.deliveryDate),
 				expirationDate: draftDate(materialForm.expirationDate),
 				linkedWorkRequestId: materialForm.linkedWorkRequestId,
+				attachments: [...keptAttachments, ...uploadedAttachments],
 				items: materialForm.items.map((item) => {
 					const entry: NonNullable<
 						Parameters<typeof apiClient.updateMaterialRequest>[1]['items']
@@ -653,8 +739,6 @@
 				})
 			};
 
-			// Attachments are managed from the request page and are not part of
-			// this payload.
 			await apiClient.updateMaterialRequest(current.id, payload);
 
 			toast.success('Material request updated', {
@@ -802,17 +886,72 @@
 					Attachments
 				</p>
 				<p class="caption text-muted-foreground mt-1">
-					{attachmentCount}
-					{attachmentCount === 1 ? 'file is' : 'files are'} attached to this request. Attachments are
-					managed from the request page, not this form.
+					Remove files you no longer need, or attach new documents. Changes apply when you save.
 				</p>
 			</div>
-			<Button size="sm" variant="outline" class="btn-secondary">
-				{#snippet asChild(props)}
-					<a {...props()} href={resolve(detailHref as '/requests')}>View attachments</a>
-				{/snippet}
-			</Button>
 		</div>
+
+		{#if existingAttachments.length > 0}
+			<ul class="divide-hairline border-hairline mt-3 divide-y overflow-hidden rounded-lg border">
+				{#each existingAttachments as file, index (`${file.filePath}-${index}`)}
+					{@const removed = removedAttachments.includes(file.filePath)}
+					<li class="flex items-center gap-3 px-3 py-2">
+						<PaperclipIcon size={16} class="text-muted-foreground shrink-0" aria-hidden="true" />
+						<div class="min-w-0 flex-1">
+							<p class="body-sm text-ink truncate" class:line-through={removed}>
+								{file.fileName || `Attachment ${index + 1}`}
+							</p>
+							<p class="caption text-muted-foreground">
+								{[file.fileType?.trim(), file.size > 0 ? formatFileSize(file.size) : '']
+									.filter(Boolean)
+									.join(' · ') || 'Attachment'}
+							</p>
+						</div>
+						<Button
+							type="button"
+							size="xs"
+							variant="ghost"
+							class={removed ? 'btn-secondary' : 'text-danger-ink'}
+							onclick={() => toggleAttachment(file.filePath)}
+							disabled={submitting}
+						>
+							{removed ? 'Restore' : 'Remove'}
+						</Button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+
+		<FileUpload
+			accept={ATTACHMENT_ACCEPT}
+			maxFiles={MAX_FILES}
+			maxFileSize={MAX_FILE_BYTES}
+			bind:acceptedFiles={newAttachments}
+			onFileReject={handleAttachmentReject}
+			onFileAccept={() => {
+				attachmentError = '';
+			}}
+			disabled={submitting}
+			class="mt-3 w-full"
+		>
+			<FileUploadHiddenInput />
+			<FileUploadLabel class="body-sm-strong">Add files</FileUploadLabel>
+			<FileUploadDropzone class="min-h-24 gap-1 p-4">
+				<PlusIcon class="text-muted-foreground" size={20} aria-hidden="true" />
+				<span class="body-sm text-ink">Drop files here or click to attach</span>
+				<span class="caption text-muted-foreground"
+					>PDF, Word, Excel, image, DWG or DXF · 25 MB each</span
+				>
+			</FileUploadDropzone>
+			{#if newAttachments.length > 0}
+				<FileUploadItemGroup>
+					<FileUploadItems />
+				</FileUploadItemGroup>
+			{/if}
+		</FileUpload>
+		{#if attachmentError}
+			<p class="caption text-danger-ink mt-2" role="alert">{attachmentError}</p>
+		{/if}
 	</div>
 {/snippet}
 
@@ -1135,38 +1274,76 @@
 								Site photos
 							</p>
 							<p class="caption text-muted-foreground mt-1">
-								{existingImages.length}
-								{existingImages.length === 1 ? 'photo is' : 'photos are'} attached. Photos stay unchanged
-								and are managed from the request page.
+								Remove photos or add new ones. Changes apply when you save.
 							</p>
 						</div>
-						<Button size="sm" variant="outline" class="btn-secondary">
-							{#snippet asChild(props)}
-								<a {...props()} href={resolve(detailHref as '/requests')}>View photos</a>
-							{/snippet}
-						</Button>
 					</div>
 
 					{#if existingImages.length > 0}
 						<ul class="mt-3 grid gap-2 sm:grid-cols-2">
 							{#each existingImages as image, index (`${image}-${index}`)}
+								{@const removed = removedImages.includes(image)}
 								<li>
-									<a
-										href={safeUrl(image) ?? undefined}
-										target="_blank"
-										rel="external noopener noreferrer"
-										class="border-hairline bg-surface-subtle hover:bg-surface flex items-center gap-2 rounded-lg border px-3 py-2"
+									<div
+										class="border-hairline bg-surface-subtle flex items-center gap-2 rounded-lg border px-3 py-2"
 									>
 										<ImageSquareIcon
 											size={16}
 											class="text-muted-foreground shrink-0"
 											aria-hidden="true"
 										/>
-										<span class="body-sm text-ink truncate">Photo {index + 1}</span>
-									</a>
+										<a
+											href={safeUrl(image) ?? undefined}
+											target="_blank"
+											rel="external noopener noreferrer"
+											class="body-sm text-ink min-w-0 flex-1 truncate hover:underline"
+											class:line-through={removed}
+										>
+											Photo {index + 1}
+										</a>
+										<Button
+											type="button"
+											size="xs"
+											variant="ghost"
+											class={removed ? 'btn-secondary' : 'text-danger-ink'}
+											onclick={() => toggleImage(image)}
+											disabled={submitting}
+										>
+											{removed ? 'Restore' : 'Remove'}
+										</Button>
+									</div>
 								</li>
 							{/each}
 						</ul>
+					{/if}
+
+					<FileUpload
+						accept={PHOTO_ACCEPT}
+						maxFiles={MAX_PHOTOS}
+						maxFileSize={MAX_PHOTO_BYTES}
+						bind:acceptedFiles={newPhotos}
+						onFileReject={handlePhotoReject}
+						onFileAccept={() => {
+							photoError = '';
+						}}
+						disabled={submitting}
+						class="mt-3 w-full"
+					>
+						<FileUploadHiddenInput />
+						<FileUploadLabel class="body-sm-strong">Add photos</FileUploadLabel>
+						<FileUploadDropzone class="min-h-24 gap-1 p-4">
+							<PlusIcon class="text-muted-foreground" size={20} aria-hidden="true" />
+							<span class="body-sm text-ink">Drop photos here or click to attach</span>
+							<span class="caption text-muted-foreground">JPEG, PNG, WebP or GIF · 10 MB each</span>
+						</FileUploadDropzone>
+						{#if newPhotos.length > 0}
+							<FileUploadItemGroup>
+								<FileUploadItems />
+							</FileUploadItemGroup>
+						{/if}
+					</FileUpload>
+					{#if photoError}
+						<p class="caption text-danger-ink mt-2" role="alert">{photoError}</p>
 					{/if}
 				</div>
 

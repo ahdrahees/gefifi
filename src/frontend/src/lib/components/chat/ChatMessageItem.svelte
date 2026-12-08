@@ -130,7 +130,9 @@
 				{/if}
 
 				{#if typeof message.quoteAmount === 'number'}
-					<p class="data-value-lg text-ink">{formatMoney(message.quoteAmount)}</p>
+					<p class="data-value-lg text-ink">
+						{formatMoney(message.quoteAmount, message.quoteCurrency)}
+					</p>
 				{/if}
 
 				{#if message.quoteValidity}
