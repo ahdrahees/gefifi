@@ -1,4 +1,6 @@
 import { formatDate } from '$lib/format';
+import { safeUrl } from '$lib/safeUrl';
+export { safeUrl };
 import type { Chat, Message, UserProfileUI } from '$lib/types';
 
 /** A message plus client-only delivery metadata for optimistic sends. */
@@ -106,16 +108,6 @@ export function isViewableFile(fileName: string): boolean {
  * store a `javascript:` URL. Only allow http(s), blob, and storage-relative
  * paths in href/src attributes.
  */
-export function safeUrl(value: string | null | undefined): string | null {
-	if (!value) return null;
-	const url = value.trim();
-	if (!url) return null;
-	if (/^(https?:|blob:)/i.test(url)) return url;
-	if (/^\/(?!\/)/.test(url)) return url;
-	if (!url.includes(':') && /^[\w.-]+(\/|$)/.test(url)) return url;
-	return null;
-}
-
 /** Keep a stable signed audio URL across polls so playback is not interrupted. */
 const signedAudioAt = new Map<string, number>();
 const SIGNED_AUDIO_REUSE_MS = 10 * 60 * 1000;

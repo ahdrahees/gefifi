@@ -73,6 +73,7 @@
 		formatStatus
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
+	import { safeUrl } from '$lib/safeUrl';
 	import type { Attachment, AuthUser, Contract, ContractComment, ContractStatus } from '$lib/types';
 
 	type TabKey = 'agreement' | 'discussion' | 'signatures' | 'files';
@@ -1084,7 +1085,7 @@
 												{#each comment.attachments as file, index (`${comment.id}-${file.filePath}-${index}`)}
 													<li>
 														<a
-															href={file.filePath}
+															href={safeUrl(file.filePath) ?? undefined}
 															target="_blank"
 															rel="external noopener noreferrer"
 															class="text-brand caption inline-flex max-w-full items-center gap-1.5 hover:underline"
@@ -1249,7 +1250,7 @@
 							{#each attachments as file, index (`${file.filePath}-${index}`)}
 								<li>
 									<a
-										href={file.filePath}
+										href={safeUrl(file.filePath) ?? undefined}
 										target="_blank"
 										rel="external noopener noreferrer"
 										class="hover:bg-surface-subtle flex items-center gap-3 px-3 py-2"

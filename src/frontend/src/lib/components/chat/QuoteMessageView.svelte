@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { AuthUser, QuoteMessage } from '$lib/types';
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { safeUrl } from '$lib/safeUrl';
 
 	interface Props {
 		// Props
@@ -81,13 +83,17 @@
 
 	function handleViewQuote() {
 		if (message.requestId) {
-			goto(`/my-requests/${message.requestId}/quote`);
+			goto(
+				resolve(
+					`/requests/${message.requestId}?type=${message.requestType}&tab=quotes` as '/requests'
+				)
+			);
 		}
 	}
 
 	function handleViewRequest() {
 		if (message.requestId) {
-			goto(`/my-requests/${message.requestId}`);
+			goto(resolve(`/requests/${message.requestId}?type=${message.requestType}` as '/requests'));
 		}
 	}
 
@@ -192,9 +198,9 @@
 						<div class="shrink-0">
 							{#if isViewableFile(attachment.fileName)}
 								<a
-									href={attachment.filePath}
+									href={safeUrl(attachment.filePath) ?? undefined}
 									target="_blank"
-									rel="noopener noreferrer"
+									rel="external noopener noreferrer"
 									class="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-500/50 hover:bg-emerald-500/20 sm:px-3 sm:py-1.5"
 								>
 									<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -209,7 +215,9 @@
 								</a>
 							{:else}
 								<a
-									href={attachment.filePath}
+									href={safeUrl(attachment.filePath) ?? undefined}
+									target="_blank"
+									rel="external noopener noreferrer"
 									download={attachment.fileName}
 									class="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-xs font-medium text-blue-300 transition-colors hover:border-blue-500/50 hover:bg-blue-500/20 sm:px-3 sm:py-1.5"
 								>

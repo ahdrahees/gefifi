@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { safeUrl } from '$lib/safeUrl';
+
 	interface Props {
 		attachment: {
 			fileName: string;
@@ -86,7 +88,9 @@
 			</button>
 		{:else}
 			<a
-				href={attachment.filePath}
+				href={safeUrl(attachment.filePath) ?? undefined}
+				target="_blank"
+				rel="external noopener noreferrer"
 				download={attachment.fileName}
 				class="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 text-sky-400 transition-all hover:bg-sky-500 hover:text-white focus:ring-2 focus:ring-sky-500/50 focus:outline-none"
 				aria-label="Download file"

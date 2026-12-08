@@ -69,6 +69,7 @@
 	import apiClient, { ApiError, type WorkRequestResponse } from '$lib/api';
 	import { formatStatus } from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
+	import { safeUrl } from '$lib/safeUrl';
 	import type { MaterialRequest, WorkRequest } from '$lib/types';
 
 	type RequestType = 'work' | 'material';
@@ -1151,7 +1152,7 @@
 							{#each existingImages as image, index (`${image}-${index}`)}
 								<li>
 									<a
-										href={image}
+										href={safeUrl(image) ?? undefined}
 										target="_blank"
 										rel="external noopener noreferrer"
 										class="border-hairline bg-surface-subtle hover:bg-surface flex items-center gap-2 rounded-lg border px-3 py-2"

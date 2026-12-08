@@ -127,6 +127,7 @@
 		formatStatus
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
+	import { safeUrl } from '$lib/safeUrl';
 	import type {
 		AuthUser,
 		Chat,
@@ -1696,7 +1697,7 @@
 									{#each attachments as file (file.key)}
 										<li>
 											<a
-												href={file.href}
+												href={safeUrl(file.href) ?? undefined}
 												target="_blank"
 												rel="external noopener noreferrer"
 												class="hover:bg-surface-subtle flex items-center gap-3 px-3 py-2"
@@ -2141,7 +2142,7 @@
 																			{#each quote.files as file, index (`${file.filePath}-${index}`)}
 																				<li>
 																					<a
-																						href={file.filePath}
+																						href={safeUrl(file.filePath) ?? undefined}
 																						target="_blank"
 																						rel="external noopener noreferrer"
 																						class="hover:bg-surface-subtle -mx-1 flex min-w-0 items-start gap-2 rounded-sm px-1 py-1"
