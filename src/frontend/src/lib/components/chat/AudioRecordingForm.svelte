@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/state';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import { API_BASE_URL } from '$lib/config';
 	import WaveSurfer from 'wavesurfer.js';
 	import RecordPlugin from 'wavesurfer.js/dist/plugins/record.esm.js';
@@ -23,7 +23,7 @@
 	let duration = $state(0);
 	let pauseAudioBlob: Blob | null = null;
 
-	let token = $derived($authStore.token);
+	let token = $derived(authState.token);
 	let chatId = $derived(page.params.chatId);
 
 	function getCompatibleMimeType() {

@@ -1,0 +1,23 @@
+User-agent: *
+Allow: /
+Allow: /privacy
+Allow: /terms
+
+# Authenticated app routes and the design QA surface are not for search.
+Disallow: /auth/
+Disallow: /home
+Disallow: /agent
+Disallow: /contracts
+Disallow: /chat
+Disallow: /my-requests
+Disallow: /work-requests
+Disallow: /material-requests
+Disallow: /customer/
+Disallow: /requests
+Disallow: /opportunities
+Disallow: /find-professionals
+Disallow: /profile
+Disallow: /help
+Disallow: /design-preview
+
+Sitemap: https://gefifi.at0.app/sitemap.xml

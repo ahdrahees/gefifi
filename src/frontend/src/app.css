@@ -1,163 +1,766 @@
+@import '@moduix/svelte-tailwind/style.css';
+@import '@moduix/svelte-tailwind/presets/dense.css';
 @import 'tailwindcss';
-@plugin '@tailwindcss/forms';
 @plugin '@tailwindcss/typography';
 
-/* ============================================
-   GEFIFI Design System — Custom Properties
-   ============================================ */
+@source '../../../node_modules/@moduix/svelte-tailwind/dist/components';
+
+/* ==========================================================================
+   Gefifi design system — Tailwind v4 theme
+   Light is the default. Dark follows data-moduix-color-scheme="dark".
+   In-app surfaces use the Dense preset; marketing-only classes live at the
+   bottom of this file and must not be used inside the app shell.
+   ========================================================================== */
 
 @theme {
-	/* Brand Colors */
-	--color-brand-50: #ecfdf5;
-	--color-brand-100: #d1fae5;
-	--color-brand-200: #a7f3d0;
-	--color-brand-300: #6ee7b7;
-	--color-brand-400: #34d399;
-	--color-brand-500: #10b981;
-	--color-brand-600: #059669;
-	--color-brand-700: #047857;
+	--font-sans: 'Geist Variable', sans-serif;
+	--font-mono: 'Geist Mono Variable', monospace;
 
-	/* Surface / Dark palette */
-	--color-surface-900: #06090f;
-	--color-surface-800: #0a0f1a;
-	--color-surface-700: #111827;
-	--color-surface-600: #1a2332;
-	--color-surface-500: #243044;
+	/* Surfaces & borders */
+	--color-canvas: light-dark(#f6f7f6, #0d1110);
+	--color-surface: light-dark(#ffffff, #141a18);
+	--color-surface-subtle: light-dark(#eef1ef, #1c2421);
+	--color-hairline: light-dark(#e2e7e5, #242e2b);
+	--color-hairline-strong: light-dark(#c8d1cd, #34423d);
+	--color-polarity: #111715;
+	--color-polarity-foreground: #f2f5f4;
 
-	/* Accent */
-	--color-accent-400: #fbbf24;
-	--color-accent-500: #f59e0b;
+	/* Ink & actions */
+	--color-ink: light-dark(#111715, #f2f5f4);
+	--color-ink-muted: light-dark(#5c6964, #8f9e98);
+	--color-action: light-dark(#111715, #f2f5f4);
+	--color-action-hover: light-dark(#26312d, #dce3e0);
+	--color-action-foreground: light-dark(#ffffff, #0d1110);
 
-	/* Typography */
-	--font-display: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
-	--font-body: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+	/* Brand accents */
+	--color-brand: light-dark(#0b8564, #14c392);
+	--color-mint: #14c392;
+	--color-brand-tint: light-dark(#e7f8f2, #0e2b23);
+
+	/* Semantic status (soft tints only) */
+	--color-success-soft: light-dark(#ecfdf3, #0c2417);
+	--color-success-border: light-dark(#bbf7d0, #164a2e);
+	--color-success-ink: light-dark(#166534, #6ee7b7);
+
+	--color-warning-soft: light-dark(#fffbeb, #261b0a);
+	--color-warning-border: light-dark(#fde68a, #523811);
+	--color-warning-ink: light-dark(#92400e, #fcd34d);
+
+	--color-danger-soft: light-dark(#fef2f2, #2a1215);
+	--color-danger-border: light-dark(#fecaca, #5c2227);
+	--color-danger-ink: light-dark(#991b1b, #fca5a5);
+
+	--color-info-soft: light-dark(#eff6ff, #101d33);
+	--color-info-border: light-dark(#bfdbfe, #1e3a68);
+	--color-info-ink: light-dark(#1e40af, #93c5fd);
+
+	/* Section 5 precision scale (the semantic classes below are authoritative) */
+	--text-display-xl: 48px;
+	--text-display-xl--line-height: 52px;
+	--text-display-xl--letter-spacing: -2.4px;
+	--text-display-xl--font-weight: 600;
+
+	--text-display-lg: 32px;
+	--text-display-lg--line-height: 40px;
+	--text-display-lg--letter-spacing: -1.28px;
+	--text-display-lg--font-weight: 600;
+
+	--text-display-md: 24px;
+	--text-display-md--line-height: 32px;
+	--text-display-md--letter-spacing: -0.96px;
+	--text-display-md--font-weight: 600;
+
+	--text-display-sm: 20px;
+	--text-display-sm--line-height: 28px;
+	--text-display-sm--letter-spacing: -0.6px;
+	--text-display-sm--font-weight: 600;
+
+	--text-body-lg: 18px;
+	--text-body-lg--line-height: 28px;
+	--text-body-lg--letter-spacing: 0px;
+	--text-body-lg--font-weight: 400;
+
+	--text-body-md: 16px;
+	--text-body-md--line-height: 24px;
+	--text-body-md--letter-spacing: 0px;
+	--text-body-md--font-weight: 400;
+
+	--text-body-sm: 14px;
+	--text-body-sm--line-height: 20px;
+	--text-body-sm--letter-spacing: -0.28px;
+	--text-body-sm--font-weight: 400;
+
+	--text-body-sm-strong: 14px;
+	--text-body-sm-strong--line-height: 20px;
+	--text-body-sm-strong--letter-spacing: -0.28px;
+	--text-body-sm-strong--font-weight: 500;
+
+	--text-caption: 12px;
+	--text-caption--line-height: 16px;
+	--text-caption--letter-spacing: 0px;
+	--text-caption--font-weight: 400;
+
+	--text-eyebrow-mono: 11px;
+	--text-eyebrow-mono--line-height: 16px;
+	--text-eyebrow-mono--letter-spacing: 0.06em;
+	--text-eyebrow-mono--font-weight: 500;
+
+	--text-data-mono: 13px;
+	--text-data-mono--line-height: 20px;
+	--text-data-mono--letter-spacing: 0px;
+	--text-data-mono--font-weight: 400;
+
+	--radius-pill: 100px;
 }
 
-/* ============================================
-   Global Base Styles
-   ============================================ */
+/* Follow the ModUIX color-scheme attribute for Tailwind's dark: variant. */
+@custom-variant dark (&:where([data-moduix-color-scheme='dark'], [data-moduix-color-scheme='dark'] *));
+
+/* --------------------------------------------------------------------------
+   ModUIX token overrides
+   Unlayered so they win over the Dense preset's token layer.
+   -------------------------------------------------------------------------- */
 
 :root {
-	font-family: var(--font-body);
-	-webkit-font-smoothing: antialiased;
-	-moz-osx-font-smoothing: grayscale;
+	--moduix-font-sans: var(--font-sans);
+	--moduix-font-mono: var(--font-mono);
+
+	/* Section 6 radii: in-app default 6, cards 8, modals 12. */
+	--moduix-radius: 6px;
+	--moduix-radius-none: 0;
+	--moduix-radius-xs: 4px;
+	--moduix-radius-sm: 6px;
+	--moduix-radius-md: 6px;
+	--moduix-radius-lg: 8px;
+	--moduix-radius-xl: 12px;
+	--moduix-radius-full: 9999px;
+
+	/* Strict 4px spacing grid. */
+	--moduix-spacing-0: 0px;
+	--moduix-spacing-1: 4px;
+	--moduix-spacing-2: 8px;
+	--moduix-spacing-3: 12px;
+	--moduix-spacing-4: 16px;
+	--moduix-spacing-5: 20px;
+	--moduix-spacing-6: 24px;
+	--moduix-spacing-8: 32px;
+	--moduix-spacing-10: 40px;
+
+	/* Snap ModUIX's half-steps to the same 4px grid. */
+	--moduix-spacing-0-5: 4px;
+	--moduix-spacing-1-5: 8px;
+	--moduix-spacing-2-5: 12px;
+	--moduix-spacing-3-5: 16px;
+	--moduix-spacing-4-5: 20px;
+	--moduix-spacing-7: 28px;
+
+	/* Locked control heights: compact 28/32, default 40, marketing 48. */
+	--moduix-size-xs: 28px;
+	--moduix-size-sm: 32px;
+	--moduix-size-md: 40px;
+	--moduix-size-lg: 40px;
+	--moduix-size-xl: 48px;
+	--moduix-popup-item-min-height: 32px;
+
+	--moduix-background: var(--color-canvas);
+	--moduix-foreground: var(--color-ink);
+	--moduix-card: var(--color-surface);
+	--moduix-card-foreground: var(--color-ink);
+	--moduix-popover: var(--color-surface);
+	--moduix-popover-foreground: var(--color-ink);
+
+	--moduix-primary: var(--color-action);
+	--moduix-primary-foreground: var(--color-action-foreground);
+	--moduix-secondary: var(--color-surface);
+	--moduix-secondary-foreground: var(--color-ink);
+	--moduix-muted: var(--color-surface-subtle);
+	--moduix-muted-foreground: var(--color-ink-muted);
+	--moduix-accent: var(--color-surface-subtle);
+	--moduix-accent-foreground: var(--color-ink);
+
+	--moduix-destructive: var(--color-danger-ink);
+	--moduix-destructive-foreground: light-dark(#ffffff, #0d1110);
+	--moduix-success: var(--color-success-ink);
+	--moduix-success-foreground: light-dark(#ffffff, #0d1110);
+	--moduix-warning: var(--color-warning-ink);
+	--moduix-warning-foreground: light-dark(#ffffff, #261b0a);
+	--moduix-info: var(--color-info-ink);
+	--moduix-info-foreground: light-dark(#ffffff, #101d33);
+
+	--moduix-border: var(--color-hairline);
+	--moduix-input: var(--color-hairline-strong);
+	--moduix-ring: var(--color-mint);
+	--moduix-focus-ring-offset: 2px;
+	--moduix-overlay: light-dark(rgb(17 23 21 / 0.32), rgb(0 0 0 / 0.66));
+
+	--moduix-sidebar: var(--color-surface);
+	--moduix-sidebar-foreground: var(--color-ink);
+	--moduix-sidebar-accent: var(--color-brand-tint);
+	--moduix-sidebar-accent-foreground: var(--color-brand);
+	--moduix-sidebar-border: var(--color-hairline);
+	--moduix-sidebar-ring: var(--color-mint);
+
+	/* Section 7 stacked shadows. */
+	--shadow-ring: 0 0 0 1px light-dark(rgb(17 23 21 / 0.08), #242e2b);
+	--shadow-level-1: var(--shadow-ring);
+	--shadow-level-2: 0 1px 1px rgb(0 0 0 / 0.03), 0 2px 2px rgb(0 0 0 / 0.05), var(--shadow-ring);
+	--shadow-level-3:
+		0 2px 2px rgb(0 0 0 / 0.04), 0 8px 8px -8px rgb(0 0 0 / 0.06), var(--shadow-ring);
+	--shadow-level-4:
+		0 2px 2px rgb(0 0 0 / 0.04), 0 8px 16px -4px rgb(0 0 0 / 0.07), var(--shadow-ring);
+	--shadow-level-5:
+		0 1px 1px rgb(0 0 0 / 0.03), 0 8px 16px -4px rgb(0 0 0 / 0.07),
+		0 24px 32px -8px rgb(0 0 0 / 0.1), var(--shadow-ring);
+
+	--moduix-shadow-sm: var(--shadow-level-1);
+	--moduix-shadow-md: var(--shadow-level-4);
+	--moduix-shadow-lg: var(--shadow-level-5);
 }
 
-html,
-body {
-	scroll-behavior: smooth;
-	background-color: #06090f;
-	margin: 0;
-	padding: 0;
+/* --------------------------------------------------------------------------
+   Base
+   -------------------------------------------------------------------------- */
+
+@layer base {
+	html {
+		min-height: 100%;
+		background-color: var(--moduix-background);
+		-webkit-text-size-adjust: 100%;
+	}
+
+	body {
+		min-height: 100dvh;
+		margin: 0;
+		background-color: var(--moduix-background);
+		color: var(--moduix-foreground);
+		font-family: var(--moduix-font-sans);
+		font-size: 14px;
+		font-weight: 400;
+		line-height: 20px;
+		letter-spacing: -0.28px;
+		-webkit-font-smoothing: antialiased;
+		-moz-osx-font-smoothing: grayscale;
+		text-rendering: optimizeLegibility;
+	}
+
+	h1,
+	h2,
+	h3,
+	h4 {
+		letter-spacing: -0.02em;
+		line-height: 1.2;
+	}
+
+	code,
+	kbd,
+	samp,
+	pre {
+		font-family: var(--moduix-font-mono);
+	}
+
+	::selection {
+		background-color: light-dark(#111715, #14c392);
+		color: light-dark(#f2f5f4, #0d1110);
+	}
+
+	[data-slot='field-helper-text'],
+	[data-slot='field-error-text'] {
+		font-size: 12px;
+		font-weight: 400;
+		line-height: 16px;
+		letter-spacing: 0;
+	}
+
+	* {
+		scrollbar-width: thin;
+		scrollbar-color: var(--moduix-border) transparent;
+	}
 }
 
-/* ============================================
-   Scroll-Reveal Animation Utilities
-   ============================================ */
+/* --------------------------------------------------------------------------
+   Section 5 typography tokens (unlayered so they win over component utilities)
+   -------------------------------------------------------------------------- */
 
-/* Elements start hidden and animate in when .is-visible is added */
-.reveal {
-	opacity: 0;
-	transform: translateY(32px);
-	transition:
-		opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-		transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.reveal.is-visible {
-	opacity: 1;
-	transform: translateY(0);
+.display-xl {
+	font-family: var(--moduix-font-sans);
+	font-size: 48px;
+	font-weight: 600;
+	line-height: 52px;
+	letter-spacing: -2.4px;
 }
 
-.reveal-left {
-	opacity: 0;
-	transform: translateX(-48px);
-	transition:
-		opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-		transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.reveal-left.is-visible {
-	opacity: 1;
-	transform: translateX(0);
+.display-lg {
+	font-family: var(--moduix-font-sans);
+	font-size: 32px;
+	font-weight: 600;
+	line-height: 40px;
+	letter-spacing: -1.28px;
 }
 
-.reveal-right {
-	opacity: 0;
-	transform: translateX(48px);
-	transition:
-		opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-		transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.reveal-right.is-visible {
-	opacity: 1;
-	transform: translateX(0);
+.display-md {
+	font-family: var(--moduix-font-sans);
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 32px;
+	letter-spacing: -0.96px;
 }
 
-.reveal-scale {
-	opacity: 0;
-	transform: scale(0.92);
-	transition:
-		opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-		transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.reveal-scale.is-visible {
-	opacity: 1;
-	transform: scale(1);
+.display-sm {
+	font-family: var(--moduix-font-sans);
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 28px;
+	letter-spacing: -0.6px;
 }
 
-/* Stagger delays */
-.delay-100 { transition-delay: 0.1s; }
-.delay-200 { transition-delay: 0.2s; }
-.delay-300 { transition-delay: 0.3s; }
-.delay-400 { transition-delay: 0.4s; }
-.delay-500 { transition-delay: 0.5s; }
-.delay-600 { transition-delay: 0.6s; }
+.body-lg {
+	font-family: var(--moduix-font-sans);
+	font-size: 18px;
+	font-weight: 400;
+	line-height: 28px;
+	letter-spacing: 0;
+}
 
-/* ============================================
-   Print / Save PDF
-   ============================================ */
+.body-md {
+	font-family: var(--moduix-font-sans);
+	font-size: 16px;
+	font-weight: 400;
+	line-height: 24px;
+	letter-spacing: 0;
+}
+
+.body-sm {
+	font-family: var(--moduix-font-sans);
+	font-size: 14px;
+	font-weight: 400;
+	line-height: 20px;
+	letter-spacing: -0.28px;
+}
+
+.body-sm-strong {
+	font-family: var(--moduix-font-sans);
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 20px;
+	letter-spacing: -0.28px;
+}
+
+.caption {
+	font-family: var(--moduix-font-sans);
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 16px;
+	letter-spacing: 0;
+}
+
+.eyebrow-mono {
+	font-family: var(--moduix-font-mono);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 16px;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--moduix-muted-foreground);
+}
+
+.data-value {
+	font-family: var(--moduix-font-mono);
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 20px;
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Display-size numeric variant for large contract/quote values. */
+.data-value-lg {
+	font-family: var(--moduix-font-mono);
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 32px;
+	letter-spacing: -0.96px;
+	font-variant-numeric: tabular-nums;
+}
+
+.shell-frame {
+	isolation: isolate;
+}
+
+/* Section 7 elevation utilities for app and marketing surfaces. */
+.shadow-level-1 {
+	box-shadow: var(--shadow-level-1);
+}
+
+.shadow-level-2 {
+	box-shadow: var(--shadow-level-2);
+}
+
+.shadow-level-3 {
+	box-shadow: var(--shadow-level-3);
+}
+
+.shadow-level-4 {
+	box-shadow: var(--shadow-level-4);
+}
+
+.shadow-level-5 {
+	box-shadow: var(--shadow-level-5);
+}
+
+/* --------------------------------------------------------------------------
+   Component refinements
+   -------------------------------------------------------------------------- */
+
+/* Secondary action: white surface, strong hairline, charcoal ink. */
+.btn-secondary {
+	border-color: var(--color-hairline-strong);
+	background-color: var(--color-surface);
+	color: var(--color-ink);
+}
+
+.btn-secondary:hover:not([data-disabled]) {
+	background-color: var(--color-surface-subtle);
+}
+
+/* Primary hover uses the exact charcoal step from the design system. */
+[data-slot='button-root'][data-variant='default']:hover:not([data-disabled]) {
+	background-color: var(--color-action-hover);
+}
+
+/* Mobile bottom tabs: compact, icon-led, brand accent only when active. */
+.mobile-tab {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-height: 44px;
+	padding: 4px;
+	border: 0;
+	border-radius: var(--moduix-radius-md);
+	background-color: transparent;
+	color: var(--moduix-muted-foreground);
+	font-family: var(--moduix-font-sans);
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 16px;
+	letter-spacing: 0;
+}
+
+.mobile-tab:hover:not([data-disabled]) {
+	background-color: transparent;
+	color: var(--moduix-foreground);
+}
+
+.mobile-tab[data-active='true'],
+.mobile-tab[aria-current='page'] {
+	color: var(--color-brand);
+}
+
+.mobile-tab:focus-visible {
+	outline: 2px solid var(--color-mint);
+	outline-offset: 2px;
+}
+
+/* Chat list rows have no ModUIX primitive; keep the pattern semantic. */
+.chat-row {
+	display: flex;
+	width: 100%;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 12px;
+	border-inline-start: 2px solid transparent;
+	background-color: transparent;
+	text-align: start;
+}
+
+.chat-row:hover {
+	background-color: var(--moduix-muted);
+}
+
+.chat-row[data-active='true'] {
+	border-inline-start-color: var(--color-brand);
+	background-color: var(--color-brand-tint);
+}
+
+/* Active sidebar rows use the brand tint plus a 2px emerald indicator bar. */
+[data-slot='sidebar-navigation-button'][data-active] {
+	font-weight: 500;
+	box-shadow: inset 2px 0 0 var(--color-brand);
+}
+
+/* Ark Splitter stores the initial rail as a percentage, so the expanded rail
+   shrank below the spec's 240px on narrower desktop windows. The collapsed
+   state keeps its own inline sizing. */
+@media (min-width: 1024px) {
+	[data-slot='sidebar-panel'][data-state='expanded'] {
+		flex: 0 0 15rem !important;
+		width: 15rem !important;
+		max-width: 15rem !important;
+	}
+}
+
+/* Inline links use the brand accent, never the charcoal action color. */
+[data-slot='button-root'][data-variant='link'] {
+	color: var(--color-brand);
+}
+
+/* Inputs sit on the surface tier, not directly on the canvas. */
+[data-slot='input-root'],
+[data-slot='textarea-root'],
+[data-slot='select-trigger'],
+[data-slot='date-picker-input'] {
+	background-color: var(--color-surface);
+}
+
+/* Date fields should fill their form column. */
+[data-slot='date-picker-root'] {
+	width: 100%;
+}
+
+/* A filled date is data, so it uses the mono tabular face; the placeholder stays UI. */
+[data-slot='date-picker-input']:not(:placeholder-shown) {
+	font-family: var(--moduix-font-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+[data-slot='input-root']:disabled,
+[data-slot='textarea-root']:disabled {
+	background-color: var(--color-surface-subtle);
+}
+
+/* Status badges are soft tints with a hairline, never solid fills. */
+[data-slot='badge-root'][data-variant='success'] {
+	border-color: var(--color-success-border);
+	background-color: var(--color-success-soft);
+	color: var(--color-success-ink);
+}
+
+[data-slot='badge-root'][data-variant='warning'] {
+	border-color: var(--color-warning-border);
+	background-color: var(--color-warning-soft);
+	color: var(--color-warning-ink);
+}
+
+[data-slot='badge-root'][data-variant='destructive'] {
+	border-color: var(--color-danger-border);
+	background-color: var(--color-danger-soft);
+	color: var(--color-danger-ink);
+}
+
+[data-slot='badge-root'][data-variant='info'] {
+	border-color: var(--color-info-border);
+	background-color: var(--color-info-soft);
+	color: var(--color-info-ink);
+}
+
+/* Table rhythm: subtle header band, eyebrow-mono labels, data-mono numbers. */
+[data-slot='table-header'] {
+	background-color: var(--color-surface-subtle);
+}
+
+[data-slot='table-column-header'] {
+	color: var(--moduix-muted-foreground);
+	font-family: var(--moduix-font-mono);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 16px;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+[data-slot='table-cell'][data-numeric] {
+	font-family: var(--moduix-font-mono);
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 20px;
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Section 6 radii: modals 12, toasts 8, tags 4, icon buttons circular. */
+[data-slot='dialog-content'] {
+	border-radius: 12px;
+}
+
+[data-slot='toast-root'] {
+	border-radius: 8px;
+}
+
+[data-slot='tag-root'] {
+	border-radius: 4px;
+}
+
+[data-slot='button-root'][data-size^='icon-'],
+[data-slot='dialog-close-icon'],
+[data-slot='drawer-close-icon'] {
+	border-radius: 9999px;
+}
+
+/* Section 7 elevation: Level 4 for floating surfaces, Level 5 for modals. */
+[data-scope='menu'][data-part='content'],
+[data-scope='select'][data-part='content'],
+[data-scope='popover'][data-part='content'],
+[data-scope='date-picker'][data-part='content'],
+[data-scope='tooltip'][data-part='content'],
+[data-scope='toast'][data-part='root'],
+[data-slot='menu-content'],
+[data-slot='select-content'],
+[data-slot='popover-content'],
+[data-slot='date-picker-content'],
+[data-slot='toast-root'] {
+	box-shadow: var(--shadow-level-4);
+}
+
+[data-scope='dialog'][data-part='content'],
+[data-scope='drawer'][data-part='content'],
+[data-slot='dialog-content'],
+[data-slot='drawer-content'] {
+	box-shadow: var(--shadow-level-5);
+}
+
+/* Keep overlays crisp: a flat dim, not a frosted pane. */
+[data-slot='dialog-backdrop'],
+[data-slot='drawer-backdrop'] {
+	backdrop-filter: none;
+}
+
+/* Lift bottom toasts above the mobile tab bar. */
+@media (width < 64rem) {
+	[data-scope='toast'][data-part='group'][data-placement^='bottom'] {
+		bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px) + 0.75rem) !important;
+	}
+}
+
+/* Focus rings stay mint in both schemes. */
+[data-slot='button-root']:focus-visible,
+[data-slot='input-root']:focus-visible,
+[data-slot='textarea-root']:focus-visible,
+[data-slot='select-trigger']:focus-visible {
+	outline-color: var(--color-mint);
+}
+
+/* --------------------------------------------------------------------------
+   Marketing-only surface
+   Do NOT use these classes in the in-app shell or dashboard. They are reserved
+   for public landing pages so the two-surface rule stays intact.
+   -------------------------------------------------------------------------- */
+
+.marketing-container {
+	width: 100%;
+	max-width: 1280px;
+	margin-inline: auto;
+	padding-inline: 16px;
+}
+
+@media (width >= 768px) {
+	.marketing-container {
+		padding-inline: 24px;
+	}
+}
+
+.marketing-band {
+	padding-block: 64px;
+}
+
+@media (width >= 768px) {
+	.marketing-band {
+		padding-block: 96px;
+	}
+}
+
+@media (width >= 1280px) {
+	.marketing-band {
+		padding-block: 128px;
+	}
+}
+
+@media (width >= 1536px) {
+	.marketing-band {
+		padding-block: 192px;
+	}
+}
+
+.marketing-band-dark {
+	background-color: #111715;
+	color: #f2f5f4;
+}
+
+.marketing-pill {
+	height: 48px;
+	border-radius: 100px;
+	padding-inline: 24px;
+	font-family: var(--moduix-font-sans);
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 20px;
+	letter-spacing: -0.28px;
+}
+
+.marketing-pill-inverted {
+	background-color: #f2f5f4;
+	color: #0d1110;
+}
+
+.marketing-pill-inverted:hover {
+	background-color: #dce3e0;
+}
+
+.marketing-card {
+	border-radius: 12px;
+	box-shadow: var(--shadow-level-3);
+}
+
+.marketing-hero-grid {
+	position: relative;
+	isolation: isolate;
+	background-image:
+		linear-gradient(
+			to right,
+			light-dark(rgb(226 231 229 / 0.4), rgb(36 46 43 / 0.35)) 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			light-dark(rgb(226 231 229 / 0.4), rgb(36 46 43 / 0.35)) 1px,
+			transparent 1px
+		);
+	background-size: 24px 24px;
+}
+
+.marketing-hero-grid::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: radial-gradient(
+		ellipse 70% 55% at 50% 0%,
+		rgb(20 195 146 / 0.12),
+		rgb(11 133 100 / 0.08) 40%,
+		transparent 72%
+	);
+	pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
+   Print
+   -------------------------------------------------------------------------- */
 
 @media print {
-	@page {
-		margin: 12mm;
+	[data-slot='sidebar-root'],
+	[data-slot='app-topbar'],
+	[data-slot='mobile-tab-bar'] {
+		display: none !important;
 	}
 
 	html,
 	body {
 		background: #fff !important;
-	}
-
-	aside,
-	.print\:hidden,
-	button {
-		display: none !important;
+		color: #111715 !important;
 	}
 
 	main {
-		overflow: visible !important;
-		background: #fff !important;
 		padding: 0 !important;
-	}
-
-	.print-area {
-		max-width: 100% !important;
-		padding: 0 !important;
-	}
-
-	.print-area,
-	.print-area * {
-		background: transparent !important;
-		color: #111827 !important;
-		border-color: #d1d5db !important;
-		box-shadow: none !important;
-		text-shadow: none !important;
-	}
-
-	.print-area a {
-		color: #111827 !important;
-		text-decoration: none !important;
-	}
-
-	.print-area svg {
-		color: #111827 !important;
 	}
 }

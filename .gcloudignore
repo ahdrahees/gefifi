@@ -1,0 +1,18 @@
+# Keep manual `gcloud builds submit` uploads small. The backend image only
+# needs the root Dockerfile, cloudbuild.yaml, and backend/.
+.gcloudignore
+.git/
+.gitignore
+node_modules/
+**/node_modules/
+.svelte-kit/
+build/
+.tmp/
+src/frontend/
+agents/
+backend/.env
+backend/.env.*
+backend/gcp-credentials.json
+backend/data/
+backend/uploads/
+backend/dist/

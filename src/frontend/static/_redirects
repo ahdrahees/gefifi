@@ -1,0 +1,4 @@
+# SPA fallback for the authenticated app.
+# The landing page is prerendered to /index.html; unknown app routes fall back
+# to the SPA shell at /200.html. See src/frontend/docs/SEO.md.
+/* /200.html 200

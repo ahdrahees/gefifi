@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import type { AuthUser } from '$lib/types';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import OnlineStatus from './OnlineStatus.svelte';
 	import DropdownMenu from '../ui/DropdownMenu.svelte';
 	import MarqueeText from '../ui/MarqueeText.svelte';
@@ -47,12 +47,12 @@
 			params.set('materialRequestId', materialRequestId);
 		}
 
-		if ($authStore.user?.userType === 'customer') {
-			params.set('customerId', $authStore.user?.id);
+		if (authState.user?.userType === 'customer') {
+			params.set('customerId', authState.user?.id);
 			params.set('expertSupplierId', otherParticipantProfile.id);
 		} else {
 			params.set('customerId', otherParticipantProfile.id);
-			params.set('expertSupplierId', $authStore?.user?.id as string);
+			params.set('expertSupplierId', authState?.user?.id as string);
 		}
 
 		// Navigate to the contract creation page

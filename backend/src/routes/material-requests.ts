@@ -11,7 +11,26 @@ const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialReq
 
 const router = Router();
 
-// --- Material Request Endpoints ---
+/** Statuses a supplier may discover and express interest in without an invite. */
+export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'];
+
+/**
+ * Shared visibility for the list, generic request, and detail routes so a
+ * request that appears in discovery can also be opened. Suppliers see the
+ * quoting statuses; experts get read-only access to open material requests;
+ * customers only see their own.
+ */
+export function canViewMaterialRequest(
+	request: MaterialRequest,
+	user: Pick<JwtPayload, 'id' | 'userType'>
+): boolean {
+	if (request.customerId === user.id) return true;
+	if (request.interestedSuppliers?.includes(user.id)) return true;
+	if (request.invitedSuppliers?.includes(user.id)) return true;
+	if (user.userType === 'supplier') return MATERIAL_DISCOVERY_STATUSES.includes(request.status);
+	if (user.userType === 'expert') return request.status === 'open';
+	return false;
+}
 
 // Helper function to auto-expire material requests whose deadlines have passed
 export async function checkAndExpireMaterialRequests(
@@ -70,22 +89,12 @@ router.get(
 					(request: MaterialRequest) => request.customerId === customerId
 				);
 			} else {
-				// For suppliers: show open requests + requests they're involved in
-				// For customers: show only their own requests
-				if (user.userType === 'customer') {
-					materialRequests = materialRequests.filter(
-						(request: MaterialRequest) => request.customerId === user.id
-					);
-				} else {
-					// Suppliers/experts can see open requests or requests they're interested in/invited to
-					materialRequests = materialRequests.filter(
-						(request: MaterialRequest) =>
-							request.status === 'open' ||
-							request.customerId === user.id ||
-							request.interestedSuppliers?.includes(user.id) ||
-							request.invitedSuppliers?.includes(user.id)
-					);
-				}
+				// Suppliers see the quoting statuses plus requests they are
+				// involved in; experts get read-only access to open requests;
+				// customers only their own. Keep this in sync with the detail route.
+				materialRequests = materialRequests.filter((request: MaterialRequest) =>
+					canViewMaterialRequest(request, user)
+				);
 			}
 
 			const sortedMaterialRequests = materialRequests.sort(
@@ -242,14 +251,9 @@ router.get(
 			const expiredRequests = await checkAndExpireMaterialRequests([materialRequest]);
 			materialRequest = expiredRequests[0];
 
-			// Authorization: only customer, interested suppliers, invited suppliers, or suppliers viewing open requests
-			const isCustomer = user.id === materialRequest.customerId;
-			const isInterestedSupplier = materialRequest.interestedSuppliers?.includes(user.id);
-			const isInvitedSupplier = materialRequest.invitedSuppliers?.includes(user.id);
-			const isSupplierViewingOpen =
-				user.userType === 'supplier' && materialRequest.status === 'open';
-
-			if (!isCustomer && !isInterestedSupplier && !isInvitedSupplier && !isSupplierViewingOpen) {
+			// Authorization mirrors the list route: customers only their own,
+			// suppliers the quoting statuses, experts open requests read-only.
+			if (!canViewMaterialRequest(materialRequest, user)) {
 				return res
 					.status(403)
 					.json({ message: 'Forbidden. You do not have access to this material request.' });

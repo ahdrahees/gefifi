@@ -4,6 +4,6 @@
   "formatter": true,
   // Generated build output should not trigger filesystem updates.
   "watcher": {
-    "ignore": ["build/**", ".svelte-kit/**", ".tmp/**"]
+    "ignore": ["build/**", ".svelte-kit/**", ".tmp/**", ".bun/**", ".cache/**"]
   },
 }

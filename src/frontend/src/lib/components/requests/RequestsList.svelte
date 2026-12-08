@@ -1,6 +1,6 @@
 <!-- src/frontend/src/lib/components/requests/RequestsList.svelte -->
 <script lang="ts">
-	import type { AuthUser } from '$lib/stores/auth';
+	import type { AuthUser } from '$lib/types';
 	import type { RequestWithType } from '$lib/types';
 	import RequestCard from './RequestCard.svelte';
 

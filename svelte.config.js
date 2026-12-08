@@ -20,14 +20,21 @@ const config = {
 		// 	// strict: true // default
 		// }),
 		adapter: adapter({
-			fallback: 'index.html',
+			// The public landing page is prerendered to index.html. The SPA
+			// fallback must use a different name or it overwrites that page.
+			// Hosts must rewrite unknown app routes to /200.html.
+			fallback: '200.html',
 			precompress: false
 		}),
 		files: {
 			assets: 'src/frontend/static',
 			lib: 'src/frontend/src/lib',
 			routes: 'src/frontend/src/routes',
-			appTemplate: 'src/frontend/src/app.html'
+			appTemplate: 'src/frontend/src/app.html',
+			// Keep the existing relocated hooks.client.ts in the build.
+			hooks: {
+				client: 'src/frontend/src/hooks.client'
+			}
 		}
 		// If your app is a true SPA (no server-side rendering at all),
 		// you might need to explicitly turn off SSR.

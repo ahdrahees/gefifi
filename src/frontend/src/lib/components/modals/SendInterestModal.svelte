@@ -3,8 +3,7 @@
 	import { onMount } from 'svelte';
 	import GeneralModal from '$lib/components/ui/GeneralModal.svelte';
 	import apiClient, { type UserInterestData } from '$lib/api';
-	import { authStore } from '$lib/stores/auth';
-	import type { AuthUser } from '$lib/types';
+	import { authState } from '$lib/states/auth.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 
@@ -33,13 +32,8 @@
 		status: string;
 	};
 
-	let currentUser: AuthUser | null = $state(null);
-	let token: string | null = null;
-
-	authStore.subscribe((auth) => {
-		currentUser = auth.user;
-		token = auth.token;
-	});
+	let currentUser = $derived(authState.user);
+	let token = $derived(authState.token);
 
 	let isLoading: boolean = $state(false);
 	let formError: string | null = $state(null);

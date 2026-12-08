@@ -1,6 +1,6 @@
 <!-- src/frontend/src/lib/components/agent/AgentChatPanel.svelte -->
 <script lang="ts">
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import { inlineAgentState } from '$lib/states/inlineAgent.svelte';
 	import { sessionEventsState, artifactsState, agentLoaders } from '$lib/states/agent.svelte';
 	import { fetchSession, sendChat, newInlineChat } from '$lib/services/agentChat';
@@ -59,12 +59,12 @@
 		}
 	};
 
-	let content = $derived(roleContent[$authStore?.user?.userType ?? 'customer']);
+	let content = $derived(roleContent[authState?.user?.userType ?? 'customer']);
 
 	// --- FETCH SESSION EVENTS ---
 	$effect(() => {
 		const currSession = inlineAgentState.sessionId;
-		const userId = $authStore?.user?.id;
+		const userId = authState?.user?.id;
 
 		if (currSession && isValidSessionId(currSession) && userId) {
 			if (!sessionEventsState[currSession]) {
@@ -85,7 +85,7 @@
 	// --- SUBMIT MESSAGE ---
 	async function handleSubmit(detail: { message: string; files: File[] }) {
 		const { message, files } = detail;
-		const userId = $authStore?.user?.id;
+		const userId = authState?.user?.id;
 		if (!userId) return;
 
 		isSending = true;
@@ -130,7 +130,7 @@
 	class="flex h-full flex-grow flex-col overflow-hidden rounded-2xl border border-slate-700/40 bg-slate-900/40 backdrop-blur-xl transition-all duration-300"
 >
 	<!-- Chat messages area with floating overlay -->
-	<div class="relative flex-1 min-h-0 overflow-hidden">
+	<div class="relative min-h-0 flex-1 overflow-hidden">
 		{#if inlineAgentState.sessionId}
 			<button
 				onclick={handleNewChat}
@@ -155,67 +155,67 @@
 			bind:this={scrollContainer}
 			class="custom-scrollbar h-full overflow-y-auto bg-slate-900 px-4 py-4"
 		>
-		{#if agentEvents.length > 0}
-			<AgentMessageList events={agentEvents} {artifacts} {isGenerating} />
+			{#if agentEvents.length > 0}
+				<AgentMessageList events={agentEvents} {artifacts} {isGenerating} />
 
-			{#if isGenerating && (agentEvents.length === 0 || (agentEvents[agentEvents.length - 1].author !== 'assistant' && agentEvents[agentEvents.length - 1].author !== 'agent'))}
+				{#if isGenerating && (agentEvents.length === 0 || (agentEvents[agentEvents.length - 1].author !== 'assistant' && agentEvents[agentEvents.length - 1].author !== 'agent'))}
+					<div class="flex w-full justify-start py-2">
+						<div
+							class="flex items-center gap-1.5 rounded-xl rounded-bl-none bg-slate-800/80 px-4 py-3 shadow-sm"
+						>
+							<div
+								class="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.3s]"
+							></div>
+							<div
+								class="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.15s]"
+							></div>
+							<div class="h-2 w-2 animate-bounce rounded-full bg-slate-400"></div>
+						</div>
+					</div>
+				{/if}
+			{:else if agentLoaders.loadingSessionEvents}
 				<div class="flex w-full justify-start py-2">
+					<div class="h-16 w-64 animate-pulse rounded-xl rounded-bl-none bg-slate-800/80"></div>
+				</div>
+			{:else}
+				<!-- Welcome / Suggestions Screen -->
+				<div class="flex h-full flex-col items-center justify-center py-6 text-center">
 					<div
-						class="flex items-center gap-1.5 rounded-xl rounded-bl-none bg-slate-800/80 px-4 py-3 shadow-sm"
+						class="relative mb-6 flex h-24 w-24 items-center justify-center rounded-3xl border border-slate-700/30 bg-slate-800/30 p-4 shadow-2xl ring-1 ring-white/10 backdrop-blur-xl transition-transform duration-500 hover:scale-105 hover:bg-slate-800/50"
 					>
-						<div
-							class="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.3s]"
-						></div>
-						<div
-							class="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.15s]"
-						></div>
-						<div class="h-2 w-2 animate-bounce rounded-full bg-slate-400"></div>
+						<!-- Agent Logo -->
+						<img
+							class="h-full w-full object-contain mix-blend-lighten drop-shadow-lg transition-opacity"
+							src="/agent/logo/agent-logo-with-bg.png"
+							alt="Agent Logo 1"
+						/>
+
+						<!-- Inner Glow -->
+						<div class="absolute inset-0 -z-10 rounded-3xl bg-emerald-500/20 blur-xl"></div>
+					</div>
+
+					<!-- ////		 -->
+					<h4 class="text-base font-semibold text-slate-200">{content.title}</h4>
+					<p class="mt-1 max-w-md px-4 text-xs text-slate-400">
+						{content.subtitle}
+					</p>
+
+					<!-- Suggestion Chips Grid -->
+					<div class="mt-6 grid w-full max-w-lg grid-cols-1 gap-2.5 px-4 sm:grid-cols-2">
+						{#each content.suggestions as sug, index (index)}
+							<button
+								onclick={() => handleSuggestionClick(sug.text)}
+								disabled={isSending || isGenerating}
+								class="flex items-center gap-2.5 rounded-xl border border-slate-700/50 bg-slate-800/30 p-3 text-left text-xs text-slate-300 transition-all duration-200 hover:border-emerald-500/50 hover:bg-emerald-500/5 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:opacity-50"
+							>
+								<span class="shrink-0 text-sm">{sug.icon}</span>
+								<span class="line-clamp-2 font-medium">{sug.text}</span>
+							</button>
+						{/each}
 					</div>
 				</div>
 			{/if}
-		{:else if agentLoaders.loadingSessionEvents}
-			<div class="flex w-full justify-start py-2">
-				<div class="h-16 w-64 animate-pulse rounded-xl rounded-bl-none bg-slate-800/80"></div>
-			</div>
-		{:else}
-			<!-- Welcome / Suggestions Screen -->
-			<div class="flex h-full flex-col items-center justify-center py-6 text-center">
-				<div
-					class="relative mb-6 flex h-24 w-24 items-center justify-center rounded-3xl border border-slate-700/30 bg-slate-800/30 p-4 shadow-2xl ring-1 ring-white/10 backdrop-blur-xl transition-transform duration-500 hover:scale-105 hover:bg-slate-800/50"
-				>
-					<!-- Agent Logo -->
-					<img
-						class="h-full w-full object-contain mix-blend-lighten drop-shadow-lg transition-opacity"
-						src="/agent/logo/agent-logo-with-bg.png"
-						alt="Agent Logo 1"
-					/>
-
-					<!-- Inner Glow -->
-					<div class="absolute inset-0 -z-10 rounded-3xl bg-emerald-500/20 blur-xl"></div>
-				</div>
-
-				<!-- ////		 -->
-				<h4 class="text-base font-semibold text-slate-200">{content.title}</h4>
-				<p class="mt-1 max-w-md px-4 text-xs text-slate-400">
-					{content.subtitle}
-				</p>
-
-				<!-- Suggestion Chips Grid -->
-				<div class="mt-6 grid w-full max-w-lg grid-cols-1 gap-2.5 px-4 sm:grid-cols-2">
-					{#each content.suggestions as sug, index (index)}
-						<button
-							onclick={() => handleSuggestionClick(sug.text)}
-							disabled={isSending || isGenerating}
-							class="flex items-center gap-2.5 rounded-xl border border-slate-700/50 bg-slate-800/30 p-3 text-left text-xs text-slate-300 transition-all duration-200 hover:border-emerald-500/50 hover:bg-emerald-500/5 focus:ring-1 focus:ring-emerald-500 focus:outline-none disabled:opacity-50"
-						>
-							<span class="shrink-0 text-sm">{sug.icon}</span>
-							<span class="line-clamp-2 font-medium">{sug.text}</span>
-						</button>
-					{/each}
-				</div>
-			</div>
-		{/if}
-	</div>
+		</div>
 	</div>
 
 	<!-- Fixed Input Panel (At Bottom of Container) -->

@@ -1,638 +1,870 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
-	import { authStore, type AuthUser } from '$lib/stores/auth';
-	import apiClient from '$lib/api';
-	import Avatar from '$lib/components/Avatar.svelte';
+	import {
+		Alert,
+		AlertActions,
+		AlertContent,
+		AlertDescription,
+		AlertIndicator,
+		AlertTitle
+	} from '@moduix/svelte-tailwind/alert';
+	import { Avatar, AvatarFallback, AvatarImage } from '@moduix/svelte-tailwind/avatar';
+	import { Badge } from '@moduix/svelte-tailwind/badge';
+	import { Button } from '@moduix/svelte-tailwind/button';
+	import { Card, CardBody, CardHeader, CardTitle } from '@moduix/svelte-tailwind/card';
+	import {
+		Empty,
+		EmptyActions,
+		EmptyContent,
+		EmptyDescription,
+		EmptyIcon,
+		EmptyTitle
+	} from '@moduix/svelte-tailwind/empty';
+	import {
+		Field,
+		FieldErrorText,
+		FieldHelperText,
+		FieldLabel,
+		FieldRequiredIndicator
+	} from '@moduix/svelte-tailwind/field';
+	import {
+		FileUpload,
+		FileUploadDropzone,
+		FileUploadItemGroup,
+		FileUploadItems,
+		FileUploadLabel,
+		type FileUploadFileRejectDetails
+	} from '@moduix/svelte-tailwind/file-upload';
+	import { Input } from '@moduix/svelte-tailwind/input';
+	import {
+		Select,
+		SelectDropdown,
+		SelectField,
+		SelectOption,
+		createListCollection
+	} from '@moduix/svelte-tailwind/select';
+	import { Skeleton } from '@moduix/svelte-tailwind/skeleton';
+	import { Textarea } from '@moduix/svelte-tailwind/textarea';
+	import {
+		ArrowRightIcon,
+		BuildingsIcon,
+		CameraIcon,
+		CheckCircleIcon,
+		FileTextIcon,
+		LifebuoyIcon,
+		PhoneIcon,
+		ShieldCheckIcon,
+		SignOutIcon,
+		UserCircleIcon,
+		WarningCircleIcon
+	} from 'phosphor-svelte';
+	import apiClient, { ApiError } from '$lib/api';
+	import { formatDate } from '$lib/format';
+	import { authState, logout, setAuthUser } from '$lib/states/auth.svelte';
+	import type { AuthUser } from '$lib/types';
 
-	let currentUser = $state<AuthUser | null>(null);
-	let token: string | null = null;
-	let isLoading = $state(true);
-	let isEditing = $state(false);
-	let isSaving = $state(false);
-	let saveMessage = $state('');
+	type ProfileForm = {
+		fullName: string;
+		companyName: string;
+		category: string;
+		expertise: string;
+		experience: string;
+		location: string;
+		email: string;
+	};
 
-	// Form data for editing
-	let profileData = $state({
-		// Common fields
-		fullName: '',
-		phoneNumber: '',
-		location: '',
-		// Expert fields
-		expertise: '',
-		experience: '',
-		// Supplier fields
-		companyName: '',
-		category: ''
-		// Note: avatar is only added when user actually selects a new file
-	});
+	type ProfileErrors = Partial<
+		Record<'fullName' | 'companyName' | 'category' | 'expertise' | 'email', string>
+	>;
 
-	// Avatar preview
-	let avatarPreview: string | null = $state(null);
+	type SelectItem = { label: string; value: string };
 
-	authStore.subscribe((auth) => {
-		currentUser = auth.user;
-		token = auth.token;
-	});
+	const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+	const AVATAR_ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,image/svg+xml';
+	const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
-	onMount(async () => {
-		if (currentUser) {
-			await loadUserProfile();
+	const EXPERTISE_OPTIONS = [
+		'General Construction',
+		'Renovation',
+		'Repair',
+		'Plumbing',
+		'Electrical',
+		'Painting',
+		'Flooring',
+		'Roofing',
+		'HVAC',
+		'Masonry',
+		'Carpentry',
+		'Interior Design',
+		'Landscaping',
+		'Other'
+	];
+
+	const SUPPLIER_CATEGORIES = [
+		'Cement & Steel',
+		'Paints & Finishes',
+		'Electrical Supplies',
+		'Plumbing Materials',
+		'Tools & Equipment',
+		'Tiles & Sanitaryware',
+		'Timber & Plywood',
+		'Glass & Aluminium',
+		'Other'
+	];
+
+	function blankForm(): ProfileForm {
+		return {
+			fullName: '',
+			companyName: '',
+			category: '',
+			expertise: '',
+			experience: '',
+			location: '',
+			email: ''
+		};
+	}
+
+	function formFromUser(user: AuthUser): ProfileForm {
+		return {
+			fullName: user.profile?.fullName ?? '',
+			companyName: user.profile?.companyName ?? '',
+			category: user.profile?.category ?? '',
+			expertise: user.profile?.expertise ?? '',
+			experience: user.profile?.experience ?? '',
+			location: user.profile?.location ?? '',
+			email: user.email ?? ''
+		};
+	}
+
+	function roleLabel(role: AuthUser['userType']): string {
+		if (role === 'expert') return 'Expert';
+		if (role === 'supplier') return 'Supplier';
+		return 'Customer';
+	}
+
+	function initials(name: string): string {
+		const parts = name.trim().split(/\s+/).filter(Boolean);
+		if (parts.length === 0) return '?';
+		return parts
+			.slice(0, 2)
+			.map((part) => part[0]?.toUpperCase() ?? '')
+			.join('');
+	}
+
+	function messageFor(error: unknown, fallback: string): string {
+		if (error instanceof ApiError) return error.data?.message || error.message || fallback;
+		if (error instanceof Error) return error.message || fallback;
+		return fallback;
+	}
+
+	function selectItems(options: string[], current: string): SelectItem[] {
+		const items: SelectItem[] = options.map((option) => ({ label: option, value: option }));
+		const clean = current.trim();
+		if (clean && !items.some((item) => item.value === clean)) {
+			items.unshift({ label: clean, value: clean });
 		}
-		isLoading = false;
+		return items;
+	}
+
+	let currentUser = $derived(authState.user);
+	const role = $derived<AuthUser['userType']>(currentUser?.userType ?? 'customer');
+	const emailLocked = $derived(Boolean(currentUser?.googleId));
+
+	let isLoading = $state(true);
+	let loadError = $state('');
+	let loadErrorStatus = $state<number | null>(null);
+
+	let form = $state<ProfileForm>(blankForm());
+	let avatarFiles = $state<File[]>([]);
+	let avatarError = $state('');
+
+	let attempted = $state(false);
+	let isSaving = $state(false);
+	let saveState = $state<'idle' | 'success' | 'error'>('idle');
+	let saveError = $state('');
+	const skeletonRows = Array.from({ length: 6 }, (_, index) => index);
+	let saveErrorStatus = $state<number | null>(null);
+	let isSigningOut = $state(false);
+
+	const baseline = $derived(currentUser ? formFromUser(currentUser) : blankForm());
+
+	const displayName = $derived(
+		(role === 'supplier' ? currentUser?.profile?.companyName : currentUser?.profile?.fullName) ||
+			currentUser?.profile?.fullName ||
+			currentUser?.profile?.companyName ||
+			'Your account'
+	);
+
+	const phoneDisplay = $derived(
+		currentUser?.profile?.phoneNumber || currentUser?.phoneNumber || ''
+	);
+
+	const contactLine = $derived.by(() => {
+		const values = [
+			currentUser?.email,
+			currentUser?.profile?.phoneNumber || currentUser?.phoneNumber
+		].filter((value): value is string => Boolean(value));
+		return values.length > 0 ? values.join(' · ') : 'No contact details on file';
 	});
 
-	async function loadUserProfile() {
-		if (!currentUser || !token) return;
+	const memberSince = $derived(currentUser ? formatDate(currentUser.createdAt) : '—');
+	const lastUpdated = $derived(currentUser ? formatDate(currentUser.updatedAt) : '—');
+
+	const isDirty = $derived.by(() => {
+		if (avatarFiles.length > 0) return true;
+		const keys = Object.keys(form) as Array<keyof ProfileForm>;
+		return keys.some((key) => form[key] !== baseline[key]);
+	});
+
+	const formErrors = $derived.by((): ProfileErrors => {
+		if (!attempted) return {};
+		const errors: ProfileErrors = {};
+
+		if (role === 'supplier') {
+			if (!form.companyName.trim()) errors.companyName = 'Company name is required.';
+			if (!form.category.trim()) errors.category = 'Choose a material category.';
+		} else {
+			if (!form.fullName.trim()) errors.fullName = 'Full name is required.';
+			if (role === 'expert' && !form.expertise.trim()) {
+				errors.expertise = 'Choose your main expertise.';
+			}
+		}
+
+		if (!emailLocked && form.email.trim() && !EMAIL_REGEX.test(form.email.trim())) {
+			errors.email = 'Enter a valid email address.';
+		}
+
+		return errors;
+	});
+
+	const hasErrors = $derived(Object.keys(formErrors).length > 0);
+
+	const saveErrorTitle = $derived(
+		saveErrorStatus === 409
+			? 'That email is already in use'
+			: saveErrorStatus === 400
+				? 'Check your profile details'
+				: 'Could not save your profile'
+	);
+
+	const expertiseItems = $derived(selectItems(EXPERTISE_OPTIONS, form.expertise));
+	const expertiseCollection = $derived(createListCollection({ items: expertiseItems }));
+	const categoryItems = $derived(selectItems(SUPPLIER_CATEGORIES, form.category));
+	const categoryCollection = $derived(createListCollection({ items: categoryItems }));
+
+	// The (app) layout only mounts this page once auth is resolved.
+	onMount(() => {
+		const user = authState.user;
+		if (!user) {
+			isLoading = false;
+			return;
+		}
+		form = formFromUser(user);
+		void loadProfile();
+	});
+
+	async function loadProfile() {
+		isLoading = true;
+		loadError = '';
+		loadErrorStatus = null;
 
 		try {
-			const userData = await apiClient.getUserProfile();
-			// Pre-fill form data from the backend copy, which may be newer than
-			// the snapshot in the auth store.
-			profileData = {
-				fullName: userData.profile?.fullName || '',
-				phoneNumber: userData.profile?.phoneNumber || '',
-				location: userData.profile?.location || '',
-				expertise: userData.profile?.expertise || '',
-				experience: userData.profile?.experience || '',
-				companyName: userData.profile?.companyName || '',
-				category: userData.profile?.category || ''
-			};
-			authStore.update((state) => ({
-				...state,
-				user: (state.user ? { ...state.user, ...userData } : userData) as AuthUser
-			}));
-		} catch (error) {
-			console.error('Error loading user profile:', error);
+			const user = await apiClient.getUserProfile();
+			setAuthUser(user);
+			form = formFromUser(user);
+			attempted = false;
+		} catch (error: unknown) {
+			loadErrorStatus = error instanceof ApiError ? error.status : null;
+			loadError = messageFor(
+				error,
+				'Could not refresh your profile. Showing the details saved in this session.'
+			);
+		} finally {
+			isLoading = false;
 		}
 	}
 
-	async function handleSave() {
-		if (!currentUser || !token) return;
+	function buildPayload(): Parameters<typeof apiClient.updateUserProfile>[0] {
+		const payload: Parameters<typeof apiClient.updateUserProfile>[0] = {
+			fullName: form.fullName.trim(),
+			location: form.location.trim()
+		};
+
+		if (role === 'expert') {
+			payload.expertise = form.expertise.trim();
+			payload.experience = form.experience.trim();
+		} else if (role === 'supplier') {
+			payload.companyName = form.companyName.trim();
+			payload.category = form.category.trim();
+			payload.experience = form.experience.trim();
+		}
+
+		if (!emailLocked) payload.email = form.email.trim();
+
+		const avatar = avatarFiles[0];
+		if (avatar) payload.avatar = avatar;
+
+		return payload;
+	}
+
+	async function handleSave(event?: SubmitEvent) {
+		event?.preventDefault();
+		attempted = true;
+		saveState = 'idle';
+		saveError = '';
+		saveErrorStatus = null;
+
+		if (hasErrors || !currentUser) return;
 
 		isSaving = true;
-		saveMessage = '';
 
 		try {
-			// Create a clean copy of profile data without avatar if no new file was selected
-			const dataToSend = { ...profileData };
-
-			// Only include avatar if user actually selected a new file
-			if (!(dataToSend as any).avatar || !((dataToSend as any).avatar instanceof File)) {
-				delete (dataToSend as any).avatar;
-			}
-
-			// Only include fields that have actually changed
-			const originalData = {
-				fullName: currentUser.profile?.fullName || '',
-				phoneNumber: currentUser.profile?.phoneNumber || '',
-				location: currentUser.profile?.location || '',
-				expertise: currentUser.profile?.expertise || '',
-				experience: currentUser.profile?.experience || '',
-				companyName: currentUser.profile?.companyName || '',
-				category: currentUser.profile?.category || ''
-			};
-
-			// Remove unchanged fields to avoid unnecessary updates
-			Object.keys(dataToSend).forEach((key) => {
-				if (
-					dataToSend[key as keyof typeof dataToSend] ===
-					originalData[key as keyof typeof originalData]
-				) {
-					delete dataToSend[key as keyof typeof dataToSend];
-				}
-			});
-
-			// Only proceed if there are actual changes or a new avatar
-			if (Object.keys(dataToSend).length === 0 && !(dataToSend as any).avatar) {
-				saveMessage = 'No changes to save.';
-				isSaving = false;
-				return;
-			}
-
-			const { user: updatedUser } = await apiClient.updateUserProfile(dataToSend);
-
-			// Update the auth store with the new user data
-			authStore.update((state) => ({
-				...state,
-				user: updatedUser
-			}));
-
-			saveMessage = 'Profile updated successfully!';
-			isEditing = false;
-			avatarPreview = null; // Clear preview
-
-			// Clear success message after 3 seconds
-			setTimeout(() => {
-				saveMessage = '';
-			}, 3000);
+			const { user } = await apiClient.updateUserProfile(buildPayload());
+			setAuthUser(user);
+			form = formFromUser(user);
+			avatarFiles = [];
+			avatarError = '';
+			attempted = false;
+			saveState = 'success';
 		} catch (error: unknown) {
-			console.error('Profile update error:', error);
-			saveMessage = error instanceof Error ? error.message : 'Failed to update profile.';
+			saveErrorStatus = error instanceof ApiError ? error.status : null;
+			saveError = messageFor(error, 'Could not save your profile. Try again.');
+			saveState = 'error';
 		} finally {
 			isSaving = false;
 		}
 	}
 
-	function handleAvatarChange(event: Event) {
-		const target = event.target as HTMLInputElement;
-		const file = target.files?.[0];
+	function handleReset() {
+		form = currentUser ? formFromUser(currentUser) : blankForm();
+		avatarFiles = [];
+		avatarError = '';
+		attempted = false;
+		saveState = 'idle';
+		saveError = '';
+		saveErrorStatus = null;
+	}
 
-		if (file) {
-			// Validate file type
-			const allowedTypes = [
-				'image/jpeg',
-				'image/jpg',
-				'image/png',
-				'image/gif',
-				'image/webp',
-				'image/svg+xml'
-			];
-			if (!allowedTypes.includes(file.type)) {
-				saveMessage = 'Please select a valid image file (JPG, PNG, GIF, WebP, SVG).';
-				return;
-			}
+	function handleAvatarReject(details: FileUploadFileRejectDetails) {
+		const names = details.files
+			.map(({ file }) => file.name)
+			.filter(Boolean)
+			.join(', ');
+		avatarError = `Couldn't add ${names || 'that file'}. Use one JPG, PNG, GIF, WebP or SVG under 2 MB.`;
+	}
 
-			// Validate file size (2MB)
-			if (file.size > 2 * 1024 * 1024) {
-				saveMessage = 'File size must be less than 2MB.';
-				return;
-			}
-
-			// Create preview
-			const reader = new FileReader();
-			reader.onload = (e) => {
-				avatarPreview = e.target?.result as string;
-			};
-			reader.readAsDataURL(file);
-
-			// Add avatar to profile data only when user selects a new file
-			(profileData as any).avatar = file;
-			saveMessage = ''; // Clear any previous errors
+	async function handleSignOut() {
+		isSigningOut = true;
+		try {
+			await logout();
+		} finally {
+			await goto(resolve('/auth/login'));
+			isSigningOut = false;
 		}
-	}
-
-	function startEditing() {
-		// Pre-fill form data with current user data
-		profileData = {
-			fullName: currentUser?.profile?.fullName || '',
-			phoneNumber: currentUser?.profile?.phoneNumber || '',
-			location: currentUser?.profile?.location || '',
-			expertise: currentUser?.profile?.expertise || '',
-			experience: currentUser?.profile?.experience || '',
-			companyName: currentUser?.profile?.companyName || '',
-			category: currentUser?.profile?.category || ''
-		};
-
-		isEditing = true;
-		saveMessage = '';
-	}
-
-	function cancelEditing() {
-		isEditing = false;
-		saveMessage = '';
-		avatarPreview = null;
-		// Clear any avatar that might have been added
-		if ((profileData as any).avatar) {
-			delete (profileData as any).avatar;
-		}
-		// Reset form data to original values
-		profileData = {
-			fullName: '',
-			phoneNumber: '',
-			location: '',
-			expertise: '',
-			experience: '',
-			companyName: '',
-			category: ''
-		};
-	}
-
-	function getDisplayName() {
-		if (currentUser?.userType === 'supplier') {
-			return currentUser?.profile?.companyName || currentUser?.email?.split('@')[0];
-		}
-		return currentUser?.profile?.fullName || currentUser?.email?.split('@')[0];
-	}
-
-	function formatDate(dateString: string) {
-		return new Date(dateString).toLocaleDateString('en-US', {
-			year: 'numeric',
-			month: 'short',
-			day: 'numeric'
-		});
 	}
 </script>
 
-{#if isLoading}
-	<div class="flex h-screen items-center justify-center">
-		<div class="text-center">
-			<div
-				class="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent"
-			></div>
-			<p class="text-slate-400">Loading profile...</p>
-		</div>
-	</div>
-{:else if currentUser}
-	<div class="min-h-screen bg-slate-900 p-6">
-		<!-- Header with Edit Button -->
-		<div class="mb-8 flex items-center justify-between">
-			<div>
-				<h1 class="text-3xl font-bold text-white">Profile</h1>
-				<p class="text-slate-400">Manage your account information</p>
-			</div>
-			{#if !isEditing}
-				<button
-					onclick={startEditing}
-					class="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-white transition-colors hover:bg-emerald-700"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-						/>
-					</svg>
-					Edit Profile
-				</button>
-			{:else}
-				<div class="flex gap-3">
-					<button
-						onclick={cancelEditing}
-						class="rounded-lg border border-slate-600 px-4 py-2 text-slate-300 transition-colors hover:bg-slate-800"
-					>
-						Cancel
-					</button>
-					<button
-						onclick={handleSave}
-						disabled={isSaving}
-						class="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
-					>
-						{#if isSaving}
-							<div
-								class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-							></div>
-							Saving...
-						{:else}
-							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M5 13l4 4L19 7"
-								/>
-							</svg>
-							Save Changes
-						{/if}
-					</button>
-				</div>
-			{/if}
-		</div>
+<svelte:head>
+	<title>Profile · Gefifi</title>
+</svelte:head>
 
-		<!-- Success/Error Message -->
-		{#if saveMessage}
-			<div
-				class="mb-6 rounded-lg p-4 {saveMessage.includes('successfully')
-					? 'bg-emerald-900/50 text-emerald-300'
-					: 'bg-red-900/50 text-red-300'}"
+<div class="mx-auto w-full max-w-5xl space-y-6">
+	<header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+		<div class="min-w-0">
+			<p class="eyebrow-mono">Account</p>
+			<h1 class="display-md text-ink mt-1">Profile.</h1>
+			<p class="body-sm text-muted-foreground mt-1">
+				Keep your account and professional details current.
+			</p>
+		</div>
+		{#if currentUser}
+			<Button
+				variant="outline"
+				class="btn-secondary w-fit"
+				onclick={handleSignOut}
+				loading={isSigningOut}
+				loadingText="Signing out"
 			>
-				{saveMessage}
+				<SignOutIcon aria-hidden="true" />
+				Sign out
+			</Button>
+		{/if}
+	</header>
+
+	{#if isLoading || authState.isLoading}
+		<div class="space-y-6" aria-busy="true">
+			<Card>
+				<CardBody class="flex items-center gap-4">
+					<Skeleton class="size-16 shrink-0 rounded-full" />
+					<div class="w-full space-y-2">
+						<Skeleton class="h-5 w-48" />
+						<Skeleton class="h-3 w-64" />
+						<Skeleton class="h-5 w-36" />
+					</div>
+				</CardBody>
+			</Card>
+			<div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+				<Card>
+					<CardBody class="grid gap-4 sm:grid-cols-2">
+						{#each skeletonRows as row (row)}
+							<div class="space-y-2">
+								<Skeleton class="h-3 w-24" />
+								<Skeleton class="h-10 w-full" />
+							</div>
+						{/each}
+					</CardBody>
+				</Card>
+				<Card>
+					<CardBody class="space-y-3">
+						<Skeleton class="h-3 w-20" />
+						<Skeleton class="h-4 w-28" />
+						<Skeleton class="h-3 w-20" />
+						<Skeleton class="h-4 w-24" />
+					</CardBody>
+				</Card>
 			</div>
+		</div>
+	{:else if !currentUser}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<UserCircleIcon size={24} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<EmptyTitle class="display-sm">Sign in to view your profile</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					Your account details appear here once you sign in.
+				</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/auth/login')}>Sign in</a>
+					{/snippet}
+				</Button>
+			</EmptyActions>
+		</Empty>
+	{:else}
+		{#if loadError}
+			<Alert status="error">
+				<AlertIndicator>
+					<WarningCircleIcon aria-hidden="true" />
+				</AlertIndicator>
+				<AlertContent>
+					<AlertTitle class="body-sm-strong">Could not refresh your profile</AlertTitle>
+					<AlertDescription class="body-sm">{loadError}</AlertDescription>
+					<AlertActions>
+						<Button
+							size="sm"
+							variant="outline"
+							class="btn-secondary"
+							onclick={() => void loadProfile()}
+						>
+							Retry
+						</Button>
+						{#if loadErrorStatus === 401}
+							<Button size="sm" variant="link">
+								{#snippet asChild(props)}
+									<a {...props()} href={resolve('/auth/login')}>Sign in again</a>
+								{/snippet}
+							</Button>
+						{/if}
+					</AlertActions>
+				</AlertContent>
+			</Alert>
 		{/if}
 
-		<div class="grid gap-6 lg:grid-cols-3">
-			<!-- Main Profile Section -->
-			<div class="space-y-6 lg:col-span-2">
-				<!-- Profile Overview Card -->
-				<div
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="flex items-start gap-4">
-						<!-- Avatar Section -->
-						<div class="relative">
-							{#if isEditing}
-								<!-- Edit Mode: Avatar with Upload Overlay -->
-								<div class="relative">
-									<Avatar
-										url={avatarPreview || currentUser.profile?.avatarUrl}
-										name={getDisplayName()}
-										size="xl"
-									/>
-									<!-- Upload Overlay -->
-									<label
-										for="avatar-upload"
-										class="absolute inset-0 m-0.5 flex w-16 cursor-pointer items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity hover:opacity-100"
-									>
-										<svg
-											class="h-8 w-8 text-white"
-											fill="none"
-											stroke="currentColor"
-											viewBox="0 0 24 24"
-										>
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
-											/>
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"
-											/>
-										</svg>
-									</label>
-									<input
-										id="avatar-upload"
-										type="file"
-										accept="image/jpeg,image/jpg,image/png,image/gif,image/webp,image/svg+xml"
-										class="hidden"
-										onchange={handleAvatarChange}
-									/>
-								</div>
-								<p class="mt-2 text-center text-xs text-slate-400">Click to upload new picture</p>
-							{:else}
-								<!-- Display Mode: Static Avatar -->
-								<Avatar url={currentUser.profile?.avatarUrl} name={getDisplayName()} size="xl" />
-							{/if}
-						</div>
-
-						<!-- User Info -->
-						<div class="flex-1">
-							<h2 class="text-2xl font-bold text-white">{getDisplayName()}</h2>
-							<p class="text-slate-400">{currentUser.email || currentUser.phoneNumber || 'Not provided'}</p>
-							<div class="mt-3 flex flex-wrap gap-2">
-								<span
-									class="rounded-full bg-blue-500/20 px-3 py-1 text-xs font-medium text-blue-300 uppercase"
-								>
-									{currentUser.userType}
-								</span>
-								<span class="rounded-full bg-slate-600/50 px-3 py-1 text-xs text-slate-300">
-									Member since {formatDate(currentUser.createdAt)}
-								</span>
-							</div>
-						</div>
-					</div>
-				</div>
-
-				<!-- Profile Information Card -->
-				<div
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-blue-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-blue-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-								/>
-							</svg>
-						</div>
-						<h3 class="text-lg font-bold text-blue-300">Personal Information</h3>
-					</div>
-
-					<div class="grid gap-4 md:grid-cols-2">
-						<!-- Display Name -->
-						<div>
-							<label for="fullName" class="block text-sm font-medium text-slate-400"
-								>Display Name</label
-							>
-							{#if isEditing}
-								<input
-									id="fullName"
-									type="text"
-									bind:value={profileData.fullName}
-									class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-									placeholder="Enter your full name"
-								/>
-							{:else}
-								<p class="mt-1 text-white">{currentUser.profile?.fullName || 'Not set'}</p>
-							{/if}
-						</div>
-
-						<!-- Phone Number -->
-						<div>
-							<label for="phoneNumber" class="block text-sm font-medium text-slate-400"
-								>Phone Number</label
-							>
-							{#if isEditing}
-								<input
-									id="phoneNumber"
-									type="tel"
-									bind:value={profileData.phoneNumber}
-									class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-									placeholder="Enter your phone number"
-								/>
-							{:else}
-								<p class="mt-1 text-white">{currentUser.profile?.phoneNumber || 'Not set'}</p>
-							{/if}
-						</div>
-
-						<!-- Location -->
-						<div>
-							<label for="location" class="block text-sm font-medium text-slate-400">Location</label
-							>
-							{#if isEditing}
-								<input
-									id="location"
-									type="text"
-									bind:value={profileData.location}
-									class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-									placeholder="Enter your location"
-								/>
-							{:else}
-								<p class="mt-1 text-white">{currentUser.profile?.location || 'Not set'}</p>
-							{/if}
-						</div>
-
-						<!-- User Type Specific Fields -->
-						{#if currentUser.userType === 'expert'}
-							<div>
-								<label for="expertise" class="block text-sm font-medium text-slate-400"
-									>Expertise</label
-								>
-								{#if isEditing}
-									<input
-										id="expertise"
-										type="text"
-										bind:value={profileData.expertise}
-										class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-										placeholder="Enter your expertise"
-									/>
-								{:else}
-									<p class="mt-1 text-white">{currentUser.profile?.expertise || 'Not set'}</p>
-								{/if}
-							</div>
-							<div>
-								<label for="experience" class="block text-sm font-medium text-slate-400"
-									>Experience</label
-								>
-								{#if isEditing}
-									<input
-										id="experience"
-										type="text"
-										bind:value={profileData.experience}
-										class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-										placeholder="Enter your experience"
-									/>
-								{:else}
-									<p class="mt-1 text-white">{currentUser.profile?.experience || 'Not set'}</p>
-								{/if}
-							</div>
-						{:else if currentUser.userType === 'supplier'}
-							<div>
-								<label for="companyName" class="block text-sm font-medium text-slate-400"
-									>Company Name</label
-								>
-								{#if isEditing}
-									<input
-										id="companyName"
-										type="text"
-										bind:value={profileData.companyName}
-										class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-										placeholder="Enter your company name"
-									/>
-								{:else}
-									<p class="mt-1 text-white">{currentUser.profile?.companyName || 'Not set'}</p>
-								{/if}
-							</div>
-							<div>
-								<label for="category" class="block text-sm font-medium text-slate-400"
-									>Category</label
-								>
-								{#if isEditing}
-									<input
-										id="category"
-										type="text"
-										bind:value={profileData.category}
-										class="mt-1 w-full rounded-lg border border-slate-600 bg-slate-700 px-3 py-2 text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-										placeholder="Enter your category"
-									/>
-								{:else}
-									<p class="mt-1 text-white">{currentUser.profile?.category || 'Not set'}</p>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				</div>
-			</div>
-
-			<!-- Sidebar -->
+		<div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
 			<div class="space-y-6">
-				<!-- Account Information Card -->
-				<div
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-amber-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-amber-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-								/>
-							</svg>
-						</div>
-						<h3 class="text-lg font-bold text-amber-300">Account Details</h3>
-					</div>
+				<Card>
+					<CardBody class="flex flex-col gap-4 sm:flex-row sm:items-center">
+						<Avatar size="xl">
+							{#if currentUser.profile?.avatarUrl}
+								<AvatarImage src={currentUser.profile.avatarUrl} alt={displayName} />
+							{/if}
+							<AvatarFallback>{initials(displayName)}</AvatarFallback>
+						</Avatar>
 
-					<div class="space-y-3">
-						<div>
-							<label class="block text-sm font-medium text-slate-400">User ID</label>
-							<p class="mt-1 font-mono text-xs text-slate-300">{currentUser.id}</p>
+						<div class="min-w-0 flex-1">
+							<h2 class="display-sm text-ink break-words">{displayName}</h2>
+							<p class="body-sm text-muted-foreground mt-1 break-words">{contactLine}</p>
+							<div class="mt-2 flex flex-wrap items-center gap-2">
+								<Badge variant="outline">{roleLabel(role)}</Badge>
+								<Badge variant="secondary">Member since {memberSince}</Badge>
+							</div>
 						</div>
-						<div>
-							<label class="block text-sm font-medium text-slate-400">Last Updated</label>
-							<p class="mt-1 text-white">{formatDate(currentUser.updatedAt)}</p>
-						</div>
-						<div>
-							<label class="block text-sm font-medium text-slate-400">Status</label>
-							<span
-								class="mt-1 inline-flex rounded-full bg-emerald-500/20 px-2 py-1 text-xs font-medium text-emerald-300"
-							>
-								Active
-							</span>
-						</div>
-					</div>
-				</div>
+					</CardBody>
+				</Card>
 
-				<!-- Quick Actions Card -->
-				<div
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-emerald-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-emerald-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M13 10V3L4 14h7v7l9-11h-7z"
-								/>
-							</svg>
-						</div>
-						<h3 class="text-lg font-bold text-emerald-300">Quick Actions</h3>
-					</div>
+				<Card>
+					<CardHeader>
+						<CardTitle class="display-sm">Profile details</CardTitle>
+						<p class="caption text-muted-foreground mt-1">
+							Fields marked required must be filled before saving.
+						</p>
+					</CardHeader>
 
-					<div class="space-y-3">
-						<a
-							href="/home"
-							class="flex items-center gap-3 rounded-lg bg-slate-700/50 p-3 text-white transition-colors hover:bg-slate-600/50"
-						>
-							<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"
-								/>
-							</svg>
-							Back to Home
-						</a>
-						{#if currentUser.userType === 'customer'}
-							<a
-								href="/customer/create-request"
-								class="flex items-center gap-3 rounded-lg bg-slate-700/50 p-3 text-white transition-colors hover:bg-slate-600/50"
-							>
-								<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M12 6v6m0 0v6m0-6h6m-6 0H6"
-									/>
-								</svg>
-								Create New Request
-							</a>
+					<CardBody class="space-y-4">
+						{#if saveState === 'success'}
+							<Alert status="success">
+								<AlertIndicator>
+									<CheckCircleIcon aria-hidden="true" />
+								</AlertIndicator>
+								<AlertContent>
+									<AlertTitle class="body-sm-strong">Profile updated</AlertTitle>
+									<AlertDescription class="body-sm">
+										Your account now shows the latest details.
+									</AlertDescription>
+								</AlertContent>
+							</Alert>
+						{:else if saveState === 'error'}
+							<Alert status="error">
+								<AlertIndicator>
+									<WarningCircleIcon aria-hidden="true" />
+								</AlertIndicator>
+								<AlertContent>
+									<AlertTitle class="body-sm-strong">{saveErrorTitle}</AlertTitle>
+									<AlertDescription class="body-sm">{saveError}</AlertDescription>
+									{#if saveErrorStatus === 401}
+										<AlertActions>
+											<Button size="sm" variant="link">
+												{#snippet asChild(props)}
+													<a {...props()} href={resolve('/auth/login')}>Sign in again</a>
+												{/snippet}
+											</Button>
+										</AlertActions>
+									{/if}
+								</AlertContent>
+							</Alert>
 						{/if}
-					</div>
-				</div>
+
+						<form class="grid gap-4 sm:grid-cols-2" onsubmit={handleSave}>
+							{#if role === 'supplier'}
+								<Field invalid={!!formErrors.companyName}>
+									<FieldLabel>
+										Company name
+										<FieldRequiredIndicator />
+									</FieldLabel>
+									<Input
+										bind:value={form.companyName}
+										autocomplete="organization"
+										placeholder="e.g. Shree Cement Depot"
+										aria-invalid={!!formErrors.companyName}
+									/>
+									{#if formErrors.companyName}
+										<FieldErrorText>{formErrors.companyName}</FieldErrorText>
+									{:else}
+										<FieldHelperText>Customers see this name in the directory.</FieldHelperText>
+									{/if}
+								</Field>
+
+								<Field>
+									<FieldLabel>
+										Contact person
+										<span class="text-muted-foreground font-normal">(optional)</span>
+									</FieldLabel>
+									<Input
+										bind:value={form.fullName}
+										autocomplete="name"
+										placeholder="Who should customers ask for?"
+									/>
+									<FieldHelperText>The person handling enquiries for this company.</FieldHelperText>
+								</Field>
+
+								<Field invalid={!!formErrors.category}>
+									<FieldLabel>
+										Material category
+										<FieldRequiredIndicator />
+									</FieldLabel>
+									<Select
+										class="w-full"
+										collection={categoryCollection}
+										value={[form.category]}
+										onValueChange={(details) => {
+											form.category = details.value[0] ?? '';
+										}}
+									>
+										<SelectField
+											placeholder="Choose a category"
+											triggerProps={{ 'aria-label': 'Material category' }}
+										/>
+										<SelectDropdown>
+											{#each categoryCollection.items as item (item.value)}
+												<SelectOption {item}>{item.label}</SelectOption>
+											{/each}
+										</SelectDropdown>
+									</Select>
+									{#if formErrors.category}
+										<FieldErrorText>{formErrors.category}</FieldErrorText>
+									{:else}
+										<FieldHelperText
+											>Pick the closest match; you can refine it later.</FieldHelperText
+										>
+									{/if}
+								</Field>
+							{:else}
+								<Field invalid={!!formErrors.fullName}>
+									<FieldLabel>
+										Full name
+										<FieldRequiredIndicator />
+									</FieldLabel>
+									<Input
+										bind:value={form.fullName}
+										autocomplete="name"
+										placeholder="Your full name"
+										aria-invalid={!!formErrors.fullName}
+									/>
+									{#if formErrors.fullName}
+										<FieldErrorText>{formErrors.fullName}</FieldErrorText>
+									{:else}
+										<FieldHelperText>This is the name shown across your workspace.</FieldHelperText>
+									{/if}
+								</Field>
+
+								{#if role === 'expert'}
+									<Field invalid={!!formErrors.expertise}>
+										<FieldLabel>
+											Main expertise
+											<FieldRequiredIndicator />
+										</FieldLabel>
+										<Select
+											class="w-full"
+											collection={expertiseCollection}
+											value={[form.expertise]}
+											onValueChange={(details) => {
+												form.expertise = details.value[0] ?? '';
+											}}
+										>
+											<SelectField
+												placeholder="Choose your expertise"
+												triggerProps={{ 'aria-label': 'Main expertise' }}
+											/>
+											<SelectDropdown>
+												{#each expertiseCollection.items as item (item.value)}
+													<SelectOption {item}>{item.label}</SelectOption>
+												{/each}
+											</SelectDropdown>
+										</Select>
+										{#if formErrors.expertise}
+											<FieldErrorText>{formErrors.expertise}</FieldErrorText>
+										{:else}
+											<FieldHelperText>Customers use this to find your trade.</FieldHelperText>
+										{/if}
+									</Field>
+								{/if}
+							{/if}
+
+							{#if role === 'expert' || role === 'supplier'}
+								<Field class="sm:col-span-2">
+									<FieldLabel>
+										Experience
+										<span class="text-muted-foreground font-normal">(optional)</span>
+									</FieldLabel>
+									<Textarea
+										bind:value={form.experience}
+										rows={2}
+										placeholder={role === 'expert'
+											? 'e.g. 8 years in waterproofing and tiling'
+											: 'e.g. 10 years supplying cement, steel, and aggregates'}
+									/>
+									<FieldHelperText>A short summary customers can scan.</FieldHelperText>
+								</Field>
+							{/if}
+
+							<Field>
+								<FieldLabel>
+									Location
+									<span class="text-muted-foreground font-normal">(optional)</span>
+								</FieldLabel>
+								<Input
+									bind:value={form.location}
+									autocomplete="address-level2"
+									placeholder="Area, city"
+								/>
+								<FieldHelperText>Used for nearby requests and the directory.</FieldHelperText>
+							</Field>
+
+							<Field invalid={!!formErrors.email}>
+								<FieldLabel>
+									Email
+									<span class="text-muted-foreground font-normal">(optional)</span>
+								</FieldLabel>
+								<Input
+									bind:value={form.email}
+									type="email"
+									autocomplete="email"
+									placeholder="name@example.com"
+									disabled={emailLocked}
+									aria-invalid={!!formErrors.email}
+								/>
+								{#if formErrors.email}
+									<FieldErrorText>{formErrors.email}</FieldErrorText>
+								{:else}
+									<FieldHelperText>
+										{emailLocked
+											? 'This email is used for Google sign-in.'
+											: 'Used for account recovery. You can leave it blank.'}
+									</FieldHelperText>
+								{/if}
+							</Field>
+
+							<Field>
+								<FieldLabel>Phone number</FieldLabel>
+								<Input value={phoneDisplay} disabled placeholder="No phone number on file" />
+								<FieldHelperText>
+									{phoneDisplay
+										? "The phone number verified at sign-in can't be changed here."
+										: 'No phone number is linked to this account.'}
+								</FieldHelperText>
+							</Field>
+
+							<div class="border-hairline border-t pt-4 sm:col-span-2">
+								<FileUpload
+									accept={AVATAR_ACCEPT}
+									maxFiles={1}
+									maxFileSize={MAX_AVATAR_BYTES}
+									bind:acceptedFiles={avatarFiles}
+									onFileReject={handleAvatarReject}
+									disabled={isSaving}
+									class="w-full"
+								>
+									<FileUploadLabel class="body-sm-strong">
+										Profile photo
+										<span class="text-muted-foreground font-normal">(optional)</span>
+									</FileUploadLabel>
+									<FileUploadDropzone class="min-h-20 gap-1 p-3">
+										<CameraIcon class="text-muted-foreground" size={20} aria-hidden="true" />
+										<div>
+											<p class="body-sm-strong text-ink">Add a profile photo</p>
+											<p class="caption text-muted-foreground">
+												JPG, PNG, GIF, WebP or SVG · up to 2 MB
+											</p>
+										</div>
+									</FileUploadDropzone>
+									<FileUploadItemGroup>
+										<FileUploadItems />
+									</FileUploadItemGroup>
+								</FileUpload>
+								{#if avatarError}
+									<p class="caption text-danger-ink mt-2" role="alert">{avatarError}</p>
+								{:else}
+									<p class="caption text-muted-foreground mt-2">
+										Leave empty to keep your current photo.
+									</p>
+								{/if}
+							</div>
+
+							<div
+								class="border-hairline flex flex-col gap-3 border-t pt-4 sm:col-span-2 sm:flex-row sm:items-center sm:justify-between"
+							>
+								<p class="caption text-muted-foreground">
+									{isDirty ? 'Unsaved changes.' : 'No unsaved changes.'}
+								</p>
+								<div class="flex items-center gap-2">
+									<Button
+										type="button"
+										variant="ghost"
+										onclick={handleReset}
+										disabled={!isDirty || isSaving}
+									>
+										Reset
+									</Button>
+									<Button
+										type="submit"
+										loading={isSaving}
+										loadingText="Saving"
+										disabled={!isDirty || isSaving || hasErrors}
+									>
+										Save changes
+									</Button>
+								</div>
+							</div>
+						</form>
+					</CardBody>
+				</Card>
 			</div>
+
+			<aside class="space-y-6">
+				<Card>
+					<CardHeader>
+						<CardTitle class="body-sm-strong">Account</CardTitle>
+					</CardHeader>
+					<CardBody class="space-y-4">
+						<div>
+							<p class="eyebrow-mono">Role</p>
+							<p class="body-sm mt-1">{roleLabel(role)}</p>
+						</div>
+						<div>
+							<p class="eyebrow-mono">Member since</p>
+							<p class="data-value mt-1">{memberSince}</p>
+						</div>
+						<div>
+							<p class="eyebrow-mono">Last updated</p>
+							<p class="data-value mt-1">{lastUpdated}</p>
+						</div>
+						{#if role === 'supplier' && currentUser.profile?.companyName}
+							<div>
+								<p class="eyebrow-mono">Company</p>
+								<p class="body-sm mt-1 flex items-center gap-2">
+									<BuildingsIcon
+										class="text-muted-foreground shrink-0"
+										size={14}
+										aria-hidden="true"
+									/>
+									{currentUser.profile.companyName}
+								</p>
+							</div>
+						{/if}
+					</CardBody>
+				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="body-sm-strong">Help and legal</CardTitle>
+					</CardHeader>
+					<CardBody class="grid gap-1">
+						<a
+							href={resolve('/help')}
+							class="hover:bg-surface-subtle focus-visible:outline-mint -mx-2 flex items-center gap-3 rounded-md px-2 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+						>
+							<LifebuoyIcon class="text-muted-foreground" size={16} aria-hidden="true" />
+							<span class="body-sm text-ink flex-1">Help centre</span>
+							<ArrowRightIcon class="text-muted-foreground" size={14} aria-hidden="true" />
+						</a>
+						<a
+							href={resolve('/privacy')}
+							class="hover:bg-surface-subtle focus-visible:outline-mint -mx-2 flex items-center gap-3 rounded-md px-2 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+						>
+							<ShieldCheckIcon class="text-muted-foreground" size={16} aria-hidden="true" />
+							<span class="body-sm text-ink flex-1">Privacy policy</span>
+							<ArrowRightIcon class="text-muted-foreground" size={14} aria-hidden="true" />
+						</a>
+						<a
+							href={resolve('/terms')}
+							class="hover:bg-surface-subtle focus-visible:outline-mint -mx-2 flex items-center gap-3 rounded-md px-2 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+						>
+							<FileTextIcon class="text-muted-foreground" size={16} aria-hidden="true" />
+							<span class="body-sm text-ink flex-1">Terms of service</span>
+							<ArrowRightIcon class="text-muted-foreground" size={14} aria-hidden="true" />
+						</a>
+					</CardBody>
+				</Card>
+
+				<Card size="sm">
+					<CardBody class="flex items-start gap-3">
+						<PhoneIcon class="text-muted-foreground mt-0.5 shrink-0" size={16} aria-hidden="true" />
+						<p class="caption text-muted-foreground">
+							{#if phoneDisplay}
+								Your verified phone number stays read-only. Use the email field for an additional
+								contact.
+							{:else}
+								This account has no phone number linked. Add an optional email for another contact.
+							{/if}
+						</p>
+					</CardBody>
+				</Card>
+			</aside>
 		</div>
-	</div>
-{:else}
-	<div class="flex h-screen items-center justify-center">
-		<div class="text-center">
-			<p class="text-slate-400">Please log in to view your profile.</p>
-		</div>
-	</div>
-{/if}
+	{/if}
+</div>

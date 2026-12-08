@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import apiClient from '$lib/api';
 	import type { Quote, WorkRequest, MaterialRequest } from '$lib/types';
 
@@ -30,7 +30,7 @@
 	}: Props = $props();
 
 	// State
-	let currentUser = $authStore;
+	let currentUser = authState;
 	let selectedRequestId = $state(requestId);
 	let title = $state('');
 	let description = $state('');

@@ -11,6 +11,31 @@ const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 
 const router = Router();
 
+/** Statuses an expert may discover and express interest in without an invite. */
+export const WORK_DISCOVERY_STATUSES: readonly string[] = [
+	'open',
+	'in_discussion',
+	'awaiting_quotes'
+];
+
+/**
+ * Shared visibility for the list, generic request, and detail routes so a
+ * request that appears in discovery can also be opened. Experts see the
+ * quoting statuses; suppliers get read-only access to open work requests;
+ * customers only see their own.
+ */
+export function canViewWorkRequest(
+	request: WorkRequest,
+	user: Pick<JwtPayload, 'id' | 'userType'>
+): boolean {
+	if (request.customerId === user.id) return true;
+	if (request.interestedExperts?.includes(user.id)) return true;
+	if (request.invitedExperts?.includes(user.id)) return true;
+	if (user.userType === 'expert') return WORK_DISCOVERY_STATUSES.includes(request.status);
+	if (user.userType === 'supplier') return request.status === 'open';
+	return false;
+}
+
 // Helper function to auto-expire work requests whose deadlines have passed
 export async function checkAndExpireWorkRequests(requests: WorkRequest[]): Promise<WorkRequest[]> {
 	const now = new Date();
@@ -66,22 +91,12 @@ router.get(
 					(request: WorkRequest) => request.customerId === customerId
 				);
 			} else {
-				// For experts/suppliers: show open requests + requests they're involved in
-				// For customers: show only their own requests
-				if (user.userType === 'customer') {
-					workRequests = workRequests.filter(
-						(request: WorkRequest) => request.customerId === user.id
-					);
-				} else {
-					// Experts can see open requests or requests they're interested in/invited to
-					workRequests = workRequests.filter(
-						(request: WorkRequest) =>
-							request.status === 'open' ||
-							request.customerId === user.id ||
-							request.interestedExperts?.includes(user.id) ||
-							request.invitedExperts?.includes(user.id)
-					);
-				}
+				// Experts see the quoting statuses plus requests they are involved
+				// in; suppliers get read-only access to open requests; customers
+				// only their own. Keep this in sync with the detail route.
+				workRequests = workRequests.filter((request: WorkRequest) =>
+					canViewWorkRequest(request, user)
+				);
 			}
 
 			const sortedWorkRequests = workRequests.sort(
@@ -226,14 +241,9 @@ router.get(
 			const expiredRequests = await checkAndExpireWorkRequests([workRequest]);
 			workRequest = expiredRequests[0];
 
-			// Authorization: only customer, interested experts, or invited experts can view
-			const isCustomer = user.id === workRequest.customerId;
-			const isInterestedExpert = workRequest.interestedExperts?.includes(user.id);
-			const isInvitedExpert = workRequest.invitedExperts?.includes(user.id);
-			// Experts can view open requests to express interest
-			const isExpertViewingOpen = user.userType === 'expert' && workRequest.status === 'open';
-
-			if (!isCustomer && !isInterestedExpert && !isInvitedExpert && !isExpertViewingOpen) {
+			// Authorization mirrors the list route: customers only their own,
+			// experts the quoting statuses, suppliers open requests read-only.
+			if (!canViewWorkRequest(workRequest, user)) {
 				return res
 					.status(403)
 					.json({ message: 'Forbidden. You do not have access to this work request.' });

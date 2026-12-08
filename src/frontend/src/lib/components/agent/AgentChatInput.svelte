@@ -2,7 +2,7 @@
 	import { slide } from 'svelte/transition';
 	import { page } from '$app/state';
 	import { onMount, onDestroy, tick } from 'svelte';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import { API_BASE_URL } from '$lib/config';
 
 	// --- PROPS ---
@@ -186,7 +186,10 @@
 	}
 
 	function pickDictationMimeType(): string {
-		if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+		if (
+			typeof MediaRecorder === 'undefined' ||
+			typeof MediaRecorder.isTypeSupported !== 'function'
+		) {
 			return '';
 		}
 		const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
@@ -571,7 +574,7 @@
 
 			const response = await fetch(`${API_BASE_URL}/api/dictation/transcribe`, {
 				method: 'POST',
-				headers: { Authorization: `Bearer ${$authStore.token}` },
+				headers: { Authorization: `Bearer ${authState.token}` },
 				body: formData
 			});
 
@@ -820,10 +823,7 @@
 		if (e.defaultPrevented) return;
 
 		// Escape cancels an in-progress dictation, wherever focus is.
-		if (
-			e.key === 'Escape' &&
-			(dictationStatus === 'recording' || dictationStatus === 'starting')
-		) {
+		if (e.key === 'Escape' && (dictationStatus === 'recording' || dictationStatus === 'starting')) {
 			e.preventDefault();
 			cancelDictation();
 			return;
@@ -957,7 +957,7 @@
 				disabled={isSending || isValidatingFiles}
 				readonly={isDictationStarting || isWaveformVisible}
 				rows="1"
-				class="scrollable-content w-full resize-none border-0 bg-transparent px-2 py-2 text-sm text-slate-200 transition-opacity duration-200 placeholder-slate-400 focus:border-0 focus:ring-0 focus:outline-0 focus:outline-none {isWaveformVisible
+				class="scrollable-content w-full resize-none border-0 bg-transparent px-2 py-2 text-sm text-slate-200 placeholder-slate-400 transition-opacity duration-200 focus:border-0 focus:ring-0 focus:outline-0 focus:outline-none {isWaveformVisible
 					? 'opacity-0'
 					: 'opacity-100'}"
 				placeholder="Type your message here..."

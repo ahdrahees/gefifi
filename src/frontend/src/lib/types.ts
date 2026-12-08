@@ -33,7 +33,7 @@ export type UserProfile = {
 };
 
 /**
- * Represents the authenticated user object stored in the authStore.
+ * Represents the authenticated user object stored in the auth state.
  * This is the primary user object used throughout the frontend.
  * It omits sensitive data like the password.
  */
@@ -66,16 +66,16 @@ export type WorkRequest = {
 	materialsSuggested?: string;
 	expirationDate?: string;
 	status:
-	| 'open'
-	| 'in_discussion'
-	| 'awaiting_quotes'
-	| 'contracted'
-	| 'in_progress'
-	| 'completed'
-	| 'cancelled'
-	| 'closed'
-	| 'disputed'
-	| 'expired';
+		| 'open'
+		| 'in_discussion'
+		| 'awaiting_quotes'
+		| 'contracted'
+		| 'in_progress'
+		| 'completed'
+		| 'cancelled'
+		| 'closed'
+		| 'disputed'
+		| 'expired';
 	createdAt: string;
 	updatedAt: string;
 	category?: string;

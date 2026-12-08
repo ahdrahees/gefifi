@@ -1,407 +1,648 @@
-<!-- gefifi-2/src/frontend/src/routes/(app)/help/+page.svelte -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { authStore, type AuthUser } from '$lib/stores/auth';
-	import { helpContentMap, type HelpSection } from '$lib/components/help/HelpContent';
-	import HelpSectionComponent from '$lib/components/help/HelpSection.svelte';
+	import { resolve } from '$app/paths';
+	import type { Pathname } from '$app/types';
+	import {
+		Accordion,
+		AccordionItem,
+		AccordionItemContent,
+		AccordionItemIndicator,
+		AccordionItemTrigger
+	} from '@moduix/svelte-tailwind/accordion';
+	import { Badge } from '@moduix/svelte-tailwind/badge';
+	import { Button } from '@moduix/svelte-tailwind/button';
+	import { Card, CardBody } from '@moduix/svelte-tailwind/card';
+	import {
+		Empty,
+		EmptyActions,
+		EmptyContent,
+		EmptyDescription,
+		EmptyIcon,
+		EmptyTitle
+	} from '@moduix/svelte-tailwind/empty';
+	import {
+		InputGroup,
+		InputGroupAddon,
+		InputGroupInput,
+		InputGroupText
+	} from '@moduix/svelte-tailwind/input-group';
+	import {
+		ArrowRightIcon,
+		ChatsCircleIcon,
+		ClipboardTextIcon,
+		CompassIcon,
+		FileTextIcon,
+		MagnifyingGlassIcon,
+		QuotesIcon,
+		ShieldCheckIcon,
+		SparkleIcon,
+		UserCircleIcon,
+		UsersThreeIcon
+	} from 'phosphor-svelte';
+	import { authState } from '$lib/states/auth.svelte';
 
-	// State
-	let currentUser: AuthUser | null = $state(null);
-	let searchQuery = $state('');
-	let selectedLanguage = $state('en');
-	let filteredSections: HelpSection[] = $state([]);
-	let isLoading = false;
+	type Role = 'customer' | 'expert' | 'supplier';
+	type IconComponent = typeof ClipboardTextIcon;
 
-	// Language support
-	const languages = [
-		{ code: 'en', name: 'English', nativeName: 'English' },
-		{ code: 'hi', name: 'Hindi', nativeName: 'हिंदी' },
-		{ code: 'ml', name: 'Malayalam', nativeName: 'മലയാളം' },
-		{ code: 'ta', name: 'Tamil', nativeName: 'தமிழ்' }
+	// The help tables store a union of app pathnames. resolve() is generic over
+	// a single pathname, so the call sites narrow the value for the type checker;
+	// the runtime value is still the path stored in link.href.
+	type HelpLink = { label: string; href: Pathname };
+
+	type Guide = {
+		id: string;
+		title: string;
+		summary: string;
+		steps: string[];
+		icon: IconComponent;
+		links?: HelpLink[];
+	};
+
+	type Faq = { question: string; answer: string };
+
+	type QuickLink = {
+		label: string;
+		description: string;
+		href: Pathname;
+		icon: IconComponent;
+	};
+
+	const ROLE_LABELS: Record<Role, string> = {
+		customer: 'Customer',
+		expert: 'Expert',
+		supplier: 'Supplier'
+	};
+
+	const ROLE_DESCRIPTIONS: Record<Role, string> = {
+		customer: 'Post requests, compare quotes, and keep the contract and conversation with the job.',
+		expert: 'Find work, quote with a clear scope, and keep contracts and chats in one place.',
+		supplier:
+			'Find material requests, quote with delivery terms, and keep contracts and chats in one place.'
+	};
+
+	const CHAT_GUIDE: Guide = {
+		id: 'chat',
+		title: 'Keep the conversation with the job',
+		summary: 'Chats hold messages, photos, files, and quote or contract references.',
+		icon: ChatsCircleIcon,
+		steps: [
+			'Open Chats to see your conversations.',
+			'Send text, attach photos or documents, or record a voice note.',
+			'Messages tied to a request, quote, or contract stay in that conversation.',
+			'Use the chat to ask a question before you accept a quote or sign a contract.'
+		],
+		links: [{ label: 'Open chats', href: '/chat' }]
+	};
+
+	const AGENT_GUIDE: Guide = {
+		id: 'agent',
+		title: 'Use Ask Gefifi',
+		summary: 'The agent drafts; you confirm every write.',
+		icon: SparkleIcon,
+		steps: [
+			'Open Ask Gefifi and describe the job, quote, or contract you are working on.',
+			'The agent reads only the records your account is allowed to see.',
+			'If it proposes a change, it shows an approval card with the details.',
+			'Nothing is created, accepted, or sent until you confirm.'
+		],
+		links: [{ label: 'Open Ask Gefifi', href: '/agent' }]
+	};
+
+	const GUIDES: Record<Role, Guide[]> = {
+		customer: [
+			{
+				id: 'post-request',
+				title: 'Post a work or material request',
+				summary: 'Start from Requests, or ask Gefifi to draft it.',
+				icon: ClipboardTextIcon,
+				steps: [
+					'Open Requests and choose New request. Pick Work request for trades or Material request for supplies.',
+					'Add the title, category, description, location, and either a budget or the material items you need.',
+					'Attach site photos or documents if they help explain the job.',
+					'Create the request. Quotes and the contract will collect on that request.'
+				],
+				links: [
+					{ label: 'New request', href: '/requests/new' },
+					{ label: 'My requests', href: '/requests' }
+				]
+			},
+			{
+				id: 'compare-quotes',
+				title: 'Compare quotes and accept one',
+				summary: 'Quotes arrive on the request they answer.',
+				icon: QuotesIcon,
+				steps: [
+					'Open the request and go to the Quotes tab.',
+					'Compare the amount, validity, terms, and attached files before deciding.',
+					'Accepting a quote marks the request contracted and rejects the other quotes for that request.',
+					'Create the contract from the accepted quote when you are ready.'
+				],
+				links: [
+					{ label: 'Open requests', href: '/requests' },
+					{ label: 'Contracts', href: '/contracts' }
+				]
+			},
+			{
+				id: 'contracts',
+				title: 'Review and sign a contract',
+				summary: 'A contract records the scope, amount, dates, and signatures.',
+				icon: FileTextIcon,
+				steps: [
+					'Open Contracts, or create one from an accepted quote.',
+					'Review the work details, amount, payment terms, start and completion dates, warranty, and cancellation terms.',
+					'Both parties sign. The status shows what is still waiting.',
+					'Use the contract discussion to ask for a revision before signing.'
+				],
+				links: [{ label: 'Open contracts', href: '/contracts' }]
+			},
+			{
+				id: 'find-message',
+				title: 'Find and message a professional',
+				summary: 'Use the directory when you want to start a conversation directly.',
+				icon: UsersThreeIcon,
+				steps: [
+					'Open Find professionals and search by name, company, trade, category, or location.',
+					'Filter by Expert or Supplier, then choose Message on a card.',
+					'Write a note or leave it blank for a short introduction. The chat appears in Chats.',
+					'The directory shows profile details only. Ratings and verification badges are not part of this version.'
+				],
+				links: [
+					{ label: 'Find professionals', href: '/find-professionals' },
+					{ label: 'Open chats', href: '/chat' }
+				]
+			},
+			CHAT_GUIDE,
+			AGENT_GUIDE
+		],
+		expert: [
+			{
+				id: 'profile',
+				title: 'Set up your expert profile',
+				summary: 'Your expertise, experience, and location are what customers see.',
+				icon: UserCircleIcon,
+				steps: [
+					'Open Profile and add your full name, main expertise, experience, and location.',
+					'Your verified phone number stays read-only. Add an optional email if you want another contact.',
+					'The directory and the requests you join use the details you enter here.'
+				],
+				links: [{ label: 'Edit profile', href: '/profile' }]
+			},
+			{
+				id: 'find-work',
+				title: 'Find and express interest in work',
+				summary: 'Opportunities lists open work requests from customers.',
+				icon: CompassIcon,
+				steps: [
+					'Open Opportunities and choose open work requests.',
+					'Use the location, category, and status filters to narrow the list.',
+					'Open a request to read the scope, then express interest or start a chat.',
+					'Expressing interest connects you to the customer and the request conversation.'
+				],
+				links: [
+					{ label: 'Browse opportunities', href: '/opportunities' },
+					{ label: 'Open chats', href: '/chat' }
+				]
+			},
+			{
+				id: 'quote',
+				title: 'Submit a quote',
+				summary: 'Put the price, validity, and scope in one record.',
+				icon: QuotesIcon,
+				steps: [
+					'Open the request and submit a quote with an amount, validity, terms, and any files.',
+					'Keep the scope specific so the customer can compare quotes.',
+					'You can revise a quote while it is still actionable.'
+				],
+				links: [{ label: 'Browse opportunities', href: '/opportunities' }]
+			},
+			{
+				id: 'contracts',
+				title: 'Review and sign contracts',
+				summary: 'Contracts name both parties and keep the signatures together.',
+				icon: FileTextIcon,
+				steps: [
+					'Open Contracts to see agreements that name you.',
+					'Review the scope, amount, dates, payment terms, and attachments.',
+					'Sign when the terms are correct; the status shows both signatures.'
+				],
+				links: [{ label: 'Open contracts', href: '/contracts' }]
+			},
+			CHAT_GUIDE,
+			AGENT_GUIDE
+		],
+		supplier: [
+			{
+				id: 'profile',
+				title: 'Set up your supplier profile',
+				summary: 'Your company, category, and location help customers find you.',
+				icon: UserCircleIcon,
+				steps: [
+					'Open Profile and add your company name, material category, experience, and location.',
+					'Your verified phone number stays read-only. Add an optional email if you want another contact.',
+					'The directory and the material requests you quote use the details you enter here.'
+				],
+				links: [{ label: 'Edit profile', href: '/profile' }]
+			},
+			{
+				id: 'find-materials',
+				title: 'Find material requests',
+				summary: 'Opportunities lists material requests with items and delivery details.',
+				icon: CompassIcon,
+				steps: [
+					'Open Opportunities and choose material requests.',
+					'Check the material items, delivery location, delivery date, and any linked work request.',
+					'Open a request to read the full scope, then express interest or start a chat.',
+					'Expressing interest connects you to the customer and the request conversation.'
+				],
+				links: [
+					{ label: 'Browse opportunities', href: '/opportunities' },
+					{ label: 'Open chats', href: '/chat' }
+				]
+			},
+			{
+				id: 'quote',
+				title: 'Quote with delivery terms',
+				summary: 'Price the materials and state how and when they will arrive.',
+				icon: QuotesIcon,
+				steps: [
+					'Open the material request and submit a quote with an amount, validity, terms, and any files.',
+					'Include delivery, payment, and any quality or substitution terms in the quote.',
+					'You can revise a quote while it is still actionable.'
+				],
+				links: [{ label: 'Browse opportunities', href: '/opportunities' }]
+			},
+			{
+				id: 'contracts',
+				title: 'Review and sign contracts',
+				summary: 'Material contracts keep the supply terms and signatures together.',
+				icon: FileTextIcon,
+				steps: [
+					'Open Contracts to see agreements that name you.',
+					'Review the material details, amount, dates, payment terms, and attachments.',
+					'Sign when the terms are correct; the status shows both signatures.'
+				],
+				links: [{ label: 'Open contracts', href: '/contracts' }]
+			},
+			CHAT_GUIDE,
+			AGENT_GUIDE
+		]
+	};
+
+	const COMMON_FAQS: Faq[] = [
+		{
+			question: 'Who can see my request?',
+			answer:
+				'Request details are visible to the customer who created the request and to professionals who are invited or have expressed interest. Chats and contracts are limited to their participants.'
+		},
+		{
+			question: 'Can I change my phone number?',
+			answer:
+				'Your phone number is the verified number used to sign in, so the profile form keeps it read-only. You can update your name, company, category, location, and optional email.'
+		},
+		{
+			question: 'Are ratings or verified badges available?',
+			answer:
+				'Not in this version. The professional directory shows the profile details each provider entered; it does not show ratings, reviews, or verification badges.'
+		},
+		{
+			question: 'Does Ask Gefifi send anything without me?',
+			answer:
+				'No. The agent can read the records you are allowed to see and prepare drafts, but every create, accept, or send waits for you to confirm an approval card.'
+		},
+		{
+			question: 'Where do files and messages live?',
+			answer:
+				'Attachments and messages stay with the request, quote, contract, or chat they belong to. Do not upload confidential documents to the demo environment.'
+		}
 	];
 
-	// Subscribe to auth store
-	authStore.subscribe((auth) => {
-		currentUser = auth.user;
-	});
+	const FAQS: Record<Role, Faq[]> = {
+		customer: [
+			{
+				question: 'What happens when I accept a quote?',
+				answer:
+					'The quote is accepted, the other quotes for that request are rejected, and the request is marked contracted. You can then create the contract from the accepted quote.'
+			},
+			...COMMON_FAQS
+		],
+		expert: [
+			{
+				question: 'What happens after a customer accepts my quote?',
+				answer:
+					'The request is marked contracted and the customer can create the contract from the accepted quote. Open Contracts to review and sign it when it appears.'
+			},
+			...COMMON_FAQS
+		],
+		supplier: [
+			{
+				question: 'What happens after a customer accepts my quote?',
+				answer:
+					'The request is marked contracted and the customer can create the material contract from the accepted quote. Open Contracts to review and sign it when it appears.'
+			},
+			...COMMON_FAQS
+		]
+	};
 
-	// Search functionality
-	function searchHelpContent(query: string) {
-		const sections =
-			helpContentMap[selectedLanguage as keyof typeof helpContentMap]?.sections || [];
-
-		if (!query.trim()) {
-			filteredSections = sections.filter((section: HelpSection) =>
-				currentUser ? section.userTypes.includes(currentUser.userType) : true
-			);
-			return;
-		}
-
-		const searchTerms = query.toLowerCase().split(' ');
-		filteredSections = sections.filter((section: HelpSection) => {
-			if (currentUser && !section.userTypes.includes(currentUser.userType)) {
-				return false;
+	const QUICK_LINKS: Record<Role, QuickLink[]> = {
+		customer: [
+			{
+				label: 'New request',
+				description: 'Describe work or materials',
+				href: '/requests/new',
+				icon: ClipboardTextIcon
+			},
+			{
+				label: 'Find professionals',
+				description: 'Browse experts and suppliers',
+				href: '/find-professionals',
+				icon: UsersThreeIcon
+			},
+			{
+				label: 'Contracts',
+				description: 'Review and sign',
+				href: '/contracts',
+				icon: FileTextIcon
+			},
+			{
+				label: 'Chats',
+				description: 'Talk to the other side',
+				href: '/chat',
+				icon: ChatsCircleIcon
 			}
+		],
+		expert: [
+			{
+				label: 'Opportunities',
+				description: 'Find open work requests',
+				href: '/opportunities',
+				icon: CompassIcon
+			},
+			{
+				label: 'Contracts',
+				description: 'Review and sign',
+				href: '/contracts',
+				icon: FileTextIcon
+			},
+			{
+				label: 'Chats',
+				description: 'Talk to customers',
+				href: '/chat',
+				icon: ChatsCircleIcon
+			},
+			{
+				label: 'Profile',
+				description: 'Update expertise and location',
+				href: '/profile',
+				icon: UserCircleIcon
+			}
+		],
+		supplier: [
+			{
+				label: 'Opportunities',
+				description: 'Find material requests',
+				href: '/opportunities',
+				icon: CompassIcon
+			},
+			{
+				label: 'Contracts',
+				description: 'Review and sign',
+				href: '/contracts',
+				icon: FileTextIcon
+			},
+			{
+				label: 'Chats',
+				description: 'Talk to customers',
+				href: '/chat',
+				icon: ChatsCircleIcon
+			},
+			{
+				label: 'Profile',
+				description: 'Update company and category',
+				href: '/profile',
+				icon: UserCircleIcon
+			}
+		]
+	};
 
-			const searchableText = `${section.title} ${section.content}`.toLowerCase();
-			return searchTerms.every((term) => searchableText.includes(term));
-		});
-	}
-
-	// Expand/collapse sections
-	function toggleSection(sectionId: string) {
-		const section = filteredSections.find((s) => s.id === sectionId);
-		if (section) {
-			section.expanded = !section.expanded;
-			filteredSections = [...filteredSections];
-		}
-	}
-
-	// Feedback functions
-	function handleFeedback(detail: { sectionId: string; helpful: boolean }) {
-		const { sectionId, helpful } = detail;
-
-		// Show confirmation
-		const button = document.querySelector(`[data-feedback="${sectionId}"]`);
-		if (button) {
-			button.textContent = helpful ? '✓ Helpful' : '✓ Not Helpful';
-			setTimeout(() => {
-				button.textContent = 'Was this helpful?';
-			}, 2000);
-		}
-	}
-
-	// Initialize on mount
-	onMount(() => {
-		// Initialize with empty search to show all sections
-		searchHelpContent('');
+	const role = $derived.by((): Role => {
+		const value = authState.user?.userType;
+		return value === 'expert' || value === 'supplier' ? value : 'customer';
 	});
 
-	// User type display
-	function getUserTypeDisplay(userType: string) {
-		switch (userType) {
-			case 'customer':
-				return { label: 'Customer', color: 'text-blue-400', bgColor: 'bg-blue-500/20' };
-			case 'expert':
-				return { label: 'Expert', color: 'text-emerald-400', bgColor: 'bg-emerald-500/20' };
-			case 'supplier':
-				return { label: 'Supplier', color: 'text-purple-400', bgColor: 'bg-purple-500/20' };
-			default:
-				return { label: 'User', color: 'text-slate-400', bgColor: 'bg-slate-500/20' };
-		}
+	let searchTerm = $state('');
+	const query = $derived(searchTerm.trim().toLowerCase());
+	const terms = $derived(query ? query.split(/\s+/).filter(Boolean) : []);
+
+	function matches(text: string): boolean {
+		if (terms.length === 0) return true;
+		const haystack = text.toLowerCase();
+		return terms.every((term) => haystack.includes(term));
 	}
+
+	const guides = $derived(
+		GUIDES[role].filter((guide) => matches([guide.title, guide.summary, ...guide.steps].join(' ')))
+	);
+
+	const faqs = $derived(FAQS[role].filter((faq) => matches(`${faq.question} ${faq.answer}`)));
+
+	const quickLinks = $derived(QUICK_LINKS[role]);
+	const hasResults = $derived(guides.length > 0 || faqs.length > 0);
 </script>
 
 <svelte:head>
-	<title>Help & Support - GEFIFI</title>
-	<meta name="description" content="Comprehensive help guide for GEFIFI construction platform" />
+	<title>Help · Gefifi</title>
 </svelte:head>
 
-<div class="mx-auto max-w-6xl space-y-8 p-6">
-	<!-- Header -->
-	<header class="text-center">
-		<div class="mb-4 flex justify-center">
-			<div class="rounded-2xl bg-gradient-to-br from-emerald-500/20 to-sky-500/20 p-4">
-				<svg
-					class="h-12 w-12 text-emerald-400"
-					fill="none"
-					stroke="currentColor"
-					viewBox="0 0 24 24"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-					/>
-				</svg>
+<div class="mx-auto w-full max-w-5xl space-y-8">
+	<header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+		<div class="min-w-0">
+			<p class="eyebrow-mono">Help</p>
+			<div class="mt-1 flex flex-wrap items-center gap-2">
+				<h1 class="display-md text-ink">Help centre.</h1>
+				<Badge variant="outline" size="sm">{ROLE_LABELS[role]} guide</Badge>
 			</div>
+			<p class="body-sm text-muted-foreground mt-1 max-w-2xl">{ROLE_DESCRIPTIONS[role]}</p>
 		</div>
-		<h1 class="text-4xl font-bold text-emerald-400">Help & Support</h1>
-		<p class="mt-3 text-xl text-slate-300">Everything you need to know about using GEFIFI</p>
-		{#if currentUser}
-			<div class="mt-4 flex justify-center">
-				<span
-					class="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium {getUserTypeDisplay(
-						currentUser.userType
-					).bgColor} {getUserTypeDisplay(currentUser.userType).color}"
-				>
-					<div class="h-2 w-2 rounded-full bg-current"></div>
-					{getUserTypeDisplay(currentUser.userType).label} Guide
-				</span>
-			</div>
-		{/if}
 	</header>
 
-	<!-- Language Selector & Search -->
-	<div class="mx-auto max-w-2xl space-y-4">
-		<!-- Language Selector -->
-		<div class="flex justify-center">
-			<div class="flex rounded-lg bg-slate-700/50 p-1">
-				{#each languages as language (language.name)}
-					<button
-						onclick={() => {
-							selectedLanguage = language.code;
-							searchHelpContent(searchQuery);
-						}}
-						class="rounded-md px-3 py-2 text-sm font-medium transition-colors {selectedLanguage ===
-						language.code
-							? 'bg-emerald-500 text-white'
-							: 'text-slate-300 hover:bg-slate-600/50 hover:text-white'}"
-					>
-						{language.nativeName}
-					</button>
-				{/each}
-			</div>
-		</div>
-
-		<!-- Search Bar -->
-		<div class="relative">
-			<div class="absolute inset-y-0 left-0 flex items-center pl-3">
-				<svg class="h-5 w-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-					/>
-				</svg>
-			</div>
-			<input
-				type="text"
-				bind:value={searchQuery}
-				oninput={(event) => searchHelpContent((event.currentTarget as HTMLInputElement).value)}
-				placeholder="Search help topics..."
-				class="w-full rounded-xl border border-slate-600 bg-slate-700/50 py-4 pr-4 pl-10 text-white placeholder-slate-400 backdrop-blur-sm transition-colors focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+	<div class="max-w-md">
+		<InputGroup size="sm">
+			<InputGroupAddon align="inline">
+				<InputGroupText>
+					<MagnifyingGlassIcon aria-hidden="true" />
+				</InputGroupText>
+			</InputGroupAddon>
+			<InputGroupInput
+				bind:value={searchTerm}
+				placeholder="Search guides and answers"
+				aria-label="Search help"
+				autocomplete="off"
 			/>
-		</div>
+		</InputGroup>
 	</div>
 
-	<!-- Quick Actions for User Type -->
-	{#if currentUser}
-		<section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-			{#if currentUser.userType === 'customer'}
-				<a
-					href="/customer/create-request"
-					class="group rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 transition-all hover:border-emerald-500/50 hover:bg-emerald-500/20"
-				>
-					<div class="flex items-center gap-3">
-						<div class="rounded-lg bg-emerald-500/20 p-2">
-							<svg
-								class="h-6 w-6 text-emerald-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M12 4v16m8-8H4"
-								/>
-							</svg>
-						</div>
-						<div>
-							<h3 class="font-semibold text-emerald-300">Create Request</h3>
-							<p class="text-sm text-slate-400">Post a new work or material request</p>
-						</div>
-					</div>
-				</a>
-				<a
-					href="/find-professionals"
-					class="group rounded-xl border border-sky-500/30 bg-sky-500/10 p-6 transition-all hover:border-sky-500/50 hover:bg-sky-500/20"
-				>
-					<div class="flex items-center gap-3">
-						<div class="rounded-lg bg-sky-500/20 p-2">
-							<svg
-								class="h-6 w-6 text-sky-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-								/>
-							</svg>
-						</div>
-						<div>
-							<h3 class="font-semibold text-sky-300">Find Professionals</h3>
-							<p class="text-sm text-slate-400">Browse experts and suppliers</p>
-						</div>
-					</div>
-				</a>
-			{:else if currentUser.userType === 'expert'}
-				<a
-					href="/home"
-					class="group rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 transition-all hover:border-emerald-500/50 hover:bg-emerald-500/20"
-				>
-					<div class="flex items-center gap-3">
-						<div class="rounded-lg bg-emerald-500/20 p-2">
-							<svg
-								class="h-6 w-6 text-emerald-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2-2v2m8 0H8m8 0v2a2 2 0 002 2M8 6V4m0 2v2a2 2 0 002 2m8-4a2 2 0 012 2v2"
-								/>
-							</svg>
-						</div>
-						<div>
-							<h3 class="font-semibold text-emerald-300">Browse Work Requests</h3>
-							<p class="text-sm text-slate-400">Find projects matching your expertise</p>
-						</div>
-					</div>
-				</a>
-			{:else if currentUser.userType === 'supplier'}
-				<a
-					href="/home"
-					class="group rounded-xl border border-purple-500/30 bg-purple-500/10 p-6 transition-all hover:border-purple-500/50 hover:bg-purple-500/20"
-				>
-					<div class="flex items-center gap-3">
-						<div class="rounded-lg bg-purple-500/20 p-2">
-							<svg
-								class="h-6 w-6 text-purple-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
-								/>
-							</svg>
-						</div>
-						<div>
-							<h3 class="font-semibold text-purple-300">Browse Material Requests</h3>
-							<p class="text-sm text-slate-400">Find supply opportunities</p>
-						</div>
-					</div>
-				</a>
-			{/if}
-			<a
-				href="/chat"
-				class="group rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 transition-all hover:border-amber-500/50 hover:bg-amber-500/20"
-			>
-				<div class="flex items-center gap-3">
-					<div class="rounded-lg bg-amber-500/20 p-2">
-						<svg
-							class="h-6 w-6 text-amber-400"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
+	<section aria-labelledby="quick-links-title">
+		<h2 id="quick-links-title" class="eyebrow-mono">Go straight there</h2>
+		<ul class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+			{#each quickLinks as link (link.href)}
+				<li>
+					<a
+						href={resolve(link.href as '/requests')}
+						class="border-hairline bg-surface hover:bg-surface-subtle focus-visible:outline-mint group flex items-start gap-3 rounded-lg border p-3 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+					>
+						<span
+							class="border-hairline text-ink grid size-8 shrink-0 place-items-center rounded-md border"
 						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"
-							/>
-						</svg>
-					</div>
-					<div>
-						<h3 class="font-semibold text-amber-300">My Chats</h3>
-						<p class="text-sm text-slate-400">View conversations</p>
-					</div>
+							<link.icon size={16} aria-hidden="true" />
+						</span>
+						<span class="min-w-0 flex-1">
+							<span class="body-sm-strong text-ink block">{link.label}</span>
+							<span class="caption text-muted-foreground mt-0.5 block">{link.description}</span>
+						</span>
+						<ArrowRightIcon
+							class="text-muted-foreground mt-1 shrink-0 transition-transform group-hover:translate-x-0.5"
+							size={14}
+							aria-hidden="true"
+						/>
+					</a>
+				</li>
+			{/each}
+		</ul>
+	</section>
+
+	{#if !hasResults}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<MagnifyingGlassIcon size={24} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<EmptyTitle class="display-sm">No help topics match “{searchTerm.trim()}”</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					Try a shorter search, or clear it to browse the {ROLE_LABELS[role].toLowerCase()} guides.
+				</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm" variant="outline" class="btn-secondary" onclick={() => (searchTerm = '')}>
+					Clear search
+				</Button>
+			</EmptyActions>
+		</Empty>
+	{:else}
+		{#if guides.length > 0}
+			<section aria-labelledby="guides-title">
+				<div class="flex items-baseline justify-between gap-3">
+					<h2 id="guides-title" class="display-sm text-ink">Guides</h2>
+					<p class="caption text-muted-foreground" aria-live="polite">
+						{guides.length}
+						{guides.length === 1 ? 'guide' : 'guides'}
+					</p>
 				</div>
-			</a>
-		</section>
+
+				<Accordion
+					collapsible
+					class="border-hairline bg-surface mt-3 overflow-hidden rounded-lg border"
+				>
+					{#each guides as guide (guide.id)}
+						<AccordionItem value={guide.id}>
+							<AccordionItemTrigger
+								class="body-sm-strong text-ink flex w-full items-center gap-2 px-4 py-3 text-start"
+							>
+								<guide.icon class="text-muted-foreground shrink-0" size={16} aria-hidden="true" />
+								<span class="min-w-0 flex-1">{guide.title}</span>
+								<AccordionItemIndicator class="text-ink-muted" />
+							</AccordionItemTrigger>
+							<AccordionItemContent>
+								<div class="border-hairline border-t px-4 py-4">
+									<p class="body-sm text-muted-foreground">{guide.summary}</p>
+									<ol class="mt-3 grid gap-2">
+										{#each guide.steps as step, index (step)}
+											<li class="flex gap-2">
+												<span class="data-value text-brand shrink-0">{index + 1}.</span>
+												<span class="body-sm text-ink">{step}</span>
+											</li>
+										{/each}
+									</ol>
+									{#if guide.links?.length}
+										<div class="mt-4 flex flex-wrap gap-2">
+											{#each guide.links as link (link.href)}
+												<Button variant="outline" size="xs" class="btn-secondary">
+													{#snippet asChild(props)}
+														<a {...props()} href={resolve(link.href as '/requests')}>
+															{link.label}
+															<ArrowRightIcon aria-hidden="true" />
+														</a>
+													{/snippet}
+												</Button>
+											{/each}
+										</div>
+									{/if}
+								</div>
+							</AccordionItemContent>
+						</AccordionItem>
+					{/each}
+				</Accordion>
+			</section>
+		{/if}
+
+		{#if faqs.length > 0}
+			<section aria-labelledby="faq-title">
+				<div class="flex items-baseline justify-between gap-3">
+					<h2 id="faq-title" class="display-sm text-ink">Common questions</h2>
+					<p class="caption text-muted-foreground" aria-live="polite">
+						{faqs.length}
+						{faqs.length === 1 ? 'answer' : 'answers'}
+					</p>
+				</div>
+
+				<Accordion
+					collapsible
+					class="border-hairline bg-surface mt-3 overflow-hidden rounded-lg border"
+				>
+					{#each faqs as faq (faq.question)}
+						<AccordionItem value={faq.question}>
+							<AccordionItemTrigger
+								class="body-sm-strong text-ink flex w-full items-center gap-2 px-4 py-3 text-start"
+							>
+								<span class="min-w-0 flex-1">{faq.question}</span>
+								<AccordionItemIndicator class="text-ink-muted" />
+							</AccordionItemTrigger>
+							<AccordionItemContent>
+								<p class="body-sm text-muted-foreground border-hairline border-t px-4 py-4">
+									{faq.answer}
+								</p>
+							</AccordionItemContent>
+						</AccordionItem>
+					{/each}
+				</Accordion>
+			</section>
+		{/if}
 	{/if}
 
-	<!-- Help Sections -->
-	<main class="space-y-6">
-		{#if isLoading}
-			<div class="flex h-32 items-center justify-center">
-				<div
-					class="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent"
-				></div>
-				<span class="ml-3 text-slate-300">Loading help content...</span>
+	<Card size="sm">
+		<CardBody class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+			<div class="min-w-0">
+				<p class="body-sm-strong text-ink">Keep your account details current.</p>
+				<p class="caption text-muted-foreground mt-1">
+					Your role, contact details, and company information are managed from your profile.
+				</p>
 			</div>
-		{:else if filteredSections.length === 0}
-			<div class="rounded-xl border border-slate-600/30 bg-slate-800/40 p-8 text-center">
-				<svg
-					class="mx-auto h-12 w-12 text-slate-400"
-					fill="none"
-					stroke="currentColor"
-					viewBox="0 0 24 24"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M9.172 16.172a4 4 0 015.656 0M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-					/>
-				</svg>
-				<h3 class="mt-4 text-lg font-semibold text-slate-300">No help topics found</h3>
-				<p class="mt-2 text-slate-400">Try adjusting your search terms or browse all topics.</p>
-				<button
-					onclick={() => {
-						searchQuery = '';
-					}}
-					class="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-600"
-				>
-					Show All Topics
-				</button>
+			<div class="flex flex-wrap gap-2">
+				<Button variant="outline" class="btn-secondary" size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/profile')}>
+							<UserCircleIcon aria-hidden="true" />
+							Profile
+						</a>
+					{/snippet}
+				</Button>
+				<Button variant="ghost" size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/privacy')}>
+							<ShieldCheckIcon aria-hidden="true" />
+							Privacy
+						</a>
+					{/snippet}
+				</Button>
 			</div>
-		{:else}
-			{#each filteredSections as section (section.id)}
-				<HelpSectionComponent
-					{section}
-					onToggle={(id) => toggleSection(id)}
-					onFeedback={(detail) => handleFeedback(detail)}
-				/>
-			{/each}
-		{/if}
-	</main>
-
-	<!-- Contact Support Section -->
-	<section
-		id="contact-support"
-		class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-8 text-center"
-	>
-		<div class="mx-auto max-w-md">
-			<div class="mb-4 flex justify-center">
-				<div class="rounded-2xl bg-amber-500/20 p-3">
-					<svg class="h-8 w-8 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192L5.636 18.364M12 12h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-						/>
-					</svg>
-				</div>
-			</div>
-			<h2 class="text-2xl font-bold text-amber-300">Still Need Help?</h2>
-			<p class="mt-3 text-amber-200/80">
-				Can't find what you're looking for? Our support team is here to help you.
-			</p>
-			<div class="mt-6 space-y-3">
-				<a
-					href="mailto:support@gefifi.com?subject=GEFIFI%20support"
-					class="flex w-full items-center justify-center gap-3 rounded-lg bg-green-600 px-6 py-3 font-semibold text-white transition-colors hover:bg-green-700"
-				>
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-						/>
-					</svg>
-					Email Support
-				</a>
-				<p class="text-sm text-amber-200/60">Response time: Usually within 2-4 hours</p>
-			</div>
-		</div>
-	</section>
+		</CardBody>
+	</Card>
 </div>

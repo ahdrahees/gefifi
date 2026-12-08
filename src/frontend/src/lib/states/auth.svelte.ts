@@ -1,10 +1,10 @@
-import { writable, type Writable } from 'svelte/store';
 import { browser } from '$app/environment';
-import apiClient, { ApiError } from '$lib/api'; // Import the API client and ApiError
-import type { AuthUser } from '$lib/types'; // Import central AuthUser type
-import { auth } from '$lib/firebase'; // Import the central Firebase auth service
+import apiClient, { ApiError } from '$lib/api';
+import type { AuthUser } from '$lib/types';
+import { auth } from '$lib/firebase';
 import { signInWithCustomToken, signOut } from 'firebase/auth';
 import { resetAgentState } from '$lib/states/agent.svelte';
+
 export type { AuthUser }; // Re-export AuthUser for other modules
 
 export interface AuthState {
@@ -15,15 +15,29 @@ export interface AuthState {
 	isLoading: boolean; // To indicate auth state is being determined
 }
 
-const initialAuthState: AuthState = {
+/**
+ * Reactive authentication state (Svelte 5 runes). Import this directly in
+ * components and read fields in templates or `$derived` expressions.
+ *
+ * Plain `.ts` modules that only need a one-off, non-reactive read (API clients)
+ * should call `getAuthState()` instead of subscribing to anything.
+ */
+export const authState = $state<AuthState>({
 	isAuthenticated: false,
 	user: null,
 	token: null,
 	error: null,
 	isLoading: true // Start with loading true on app initialization
-};
+});
 
-const store: Writable<AuthState> = writable(initialAuthState);
+/**
+ * Returns the current auth state synchronously.
+ * Reads are plain property reads on the `$state` proxy, so the returned object
+ * is a live view rather than a copy.
+ */
+export function getAuthState(): AuthState {
+	return authState;
+}
 
 // Helper to parse JWT (client-side) to get basic info like expiry
 // WARNING: This does NOT validate the token's signature. Signature validation MUST happen on the server.
@@ -48,8 +62,8 @@ function parseJwt(token: string): { exp?: number; [key: string]: unknown } | nul
 	}
 }
 
-// Helper function to update the store and localStorage
-async function updateAuthData(
+// Helper function to update the state and localStorage
+export async function updateAuthData(
 	token: string | null,
 	user: AuthUser | null,
 	error: string | null = null
@@ -57,14 +71,13 @@ async function updateAuthData(
 	// Reset agent session state whenever authentication state changes (logout or re-login)
 	resetAgentState();
 
-	const newAuthState: AuthState = {
+	Object.assign(authState, {
 		isAuthenticated: !!(token && user),
 		user,
 		token,
 		error,
 		isLoading: false
-	};
-	store.set(newAuthState);
+	});
 
 	if (browser) {
 		if (token && user) {
@@ -84,14 +97,29 @@ async function updateAuthData(
 	}
 }
 
+/**
+ * Replaces the user object in auth state without touching the token, storage,
+ * Firebase or agent state. Used after profile updates.
+ */
+export function setAuthUser(user: AuthUser | null) {
+	authState.user = user;
+}
+
 // Function to load user state from localStorage on app startup
-async function loadUserFromStorage() {
+export async function loadUserFromStorage() {
 	if (!browser) {
-		store.set({ ...initialAuthState, isLoading: false }); // No localStorage on server
+		Object.assign(authState, {
+			isAuthenticated: false,
+			user: null,
+			token: null,
+			error: null,
+			isLoading: false // No localStorage on server
+		});
 		return;
 	}
 
-	store.update((s) => ({ ...s, isLoading: true, error: null }));
+	authState.isLoading = true;
+	authState.error = null;
 	const token = localStorage.getItem('authToken');
 	// const storedUserJson = localStorage.getItem('authUser'); // We will prefer fetching from /me
 
@@ -101,18 +129,17 @@ async function loadUserFromStorage() {
 			// Token exists and not expired (client-side check)
 			// Now, verify with backend by fetching user profile
 			try {
-				// The apiClient's getMe method should use the token from the store,
-				// which is updated by updateAuthData, which in turn updates currentToken in api.ts
-				// For loadUserFromStorage, we ensure currentToken is set before calling getMe.
-				// Directly setting the token for this one-time call can be an option if api.ts
-				// doesn't immediately pick up the token from store on first load.
-				// However, authStore.subscribe in api.ts should handle this.
-				// We must ensure the token is in the store *before* apiClient.getMe() is called by it internally.
-				// The most robust way is to ensure authStore.set is called if a token is read from localStorage.
-				store.update((s) => ({ ...s, token: token, isAuthenticated: false, user: null })); // Temporarily set token for api.ts
+				// The apiClient's getMe method reads the token from `getAuthState()`,
+				// which is updated by updateAuthData.
+				// For loadUserFromStorage, we ensure the token is set before calling getMe.
+				// We must ensure the token is in the state *before* apiClient.getMe() is called by it internally.
+				// The most robust way is to ensure `authState.token` is set if a token is read from localStorage.
+				authState.token = token; // Temporarily set token for api.ts
+				authState.isAuthenticated = false;
+				authState.user = null;
 
 				const freshUser = await apiClient.getMe();
-				await updateAuthData(token, freshUser); // This updates the store correctly with the fresh user AND signs into Firebase
+				await updateAuthData(token, freshUser); // This updates the state correctly with the fresh user AND signs into Firebase
 			} catch (apiError: unknown) {
 				console.warn(
 					'Token re-validation with /api/auth/me failed, logging out:',
@@ -122,15 +149,15 @@ async function loadUserFromStorage() {
 				if (apiError instanceof ApiError && (apiError as any).data?.message) {
 					errorMessage = (apiError as any).data.message;
 				}
-				updateAuthData(null, null, errorMessage);
+				void updateAuthData(null, null, errorMessage);
 			}
 		} else {
 			// Token expired or invalid
-			updateAuthData(null, null, 'Session expired. Please log in again.');
+			void updateAuthData(null, null, 'Session expired. Please log in again.');
 		}
 	} else {
 		// No token found
-		updateAuthData(null, null);
+		void updateAuthData(null, null);
 	}
 }
 
@@ -159,7 +186,7 @@ async function signInToFirebase(_sessionToken: string) {
 }
 
 // Logout function
-async function logout() {
+export async function logout() {
 	if (browser) {
 		window.google?.accounts?.id?.disableAutoSelect();
 	}
@@ -178,11 +205,14 @@ interface GoogleAuthResponse {
 	message?: string;
 }
 
-async function sendOtp(phoneNumber: string): Promise<{ success: boolean; message: string; cooldownRemaining?: number }> {
-	store.update((s) => ({ ...s, isLoading: true, error: null }));
+export async function sendOtp(
+	phoneNumber: string
+): Promise<{ success: boolean; message: string; cooldownRemaining?: number }> {
+	authState.isLoading = true;
+	authState.error = null;
 	try {
 		const response = await apiClient.sendOtp(phoneNumber);
-		store.update((s) => ({ ...s, isLoading: false }));
+		authState.isLoading = false;
 		return {
 			success: true,
 			message: response.message
@@ -196,7 +226,8 @@ async function sendOtp(phoneNumber: string): Promise<{ success: boolean; message
 		} else if (err instanceof Error) {
 			errorMessage = err.message;
 		}
-		store.update((s) => ({ ...s, isLoading: false, error: errorMessage }));
+		authState.isLoading = false;
+		authState.error = errorMessage;
 		return {
 			success: false,
 			message: errorMessage,
@@ -205,12 +236,13 @@ async function sendOtp(phoneNumber: string): Promise<{ success: boolean; message
 	}
 }
 
-async function verifyOtp(
+export async function verifyOtp(
 	phoneNumber: string,
 	otpCode: string,
 	userTypeForNewUser?: 'customer' | 'expert' | 'supplier'
 ): Promise<{ user: AuthUser; token: string; isNewUser: boolean; message?: string }> {
-	store.update((s) => ({ ...s, isLoading: true, error: null }));
+	authState.isLoading = true;
+	authState.error = null;
 	try {
 		const response = await apiClient.verifyOtp(phoneNumber, otpCode, userTypeForNewUser);
 		if (response.user && response.token) {
@@ -231,8 +263,9 @@ async function verifyOtp(
 	}
 }
 
-async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAuthResponse> {
-	store.update((s) => ({ ...s, isLoading: true, error: null }));
+export async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAuthResponse> {
+	authState.isLoading = true;
+	authState.error = null;
 	try {
 		const response = await apiClient.googleLogin(payload);
 		if (response.user && response.token) {
@@ -252,18 +285,6 @@ async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAuthRespo
 		throw new Error(errorMessage);
 	}
 }
-
-export const authStore = {
-	subscribe: store.subscribe,
-	update: store.update,
-	set: store.set,
-	loadUserFromStorage,
-	logout,
-	sendOtp,
-	verifyOtp,
-	googleLogin,
-	_updateAuthData: updateAuthData
-};
 
 // Automatically load user from storage when this module is first imported on the client-side.
 // This ensures that on app load, we attempt to restore session state.

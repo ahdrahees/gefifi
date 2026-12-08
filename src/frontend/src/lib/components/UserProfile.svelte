@@ -1,7 +1,7 @@
 <!-- gefifi-2/src/frontend/src/lib/components/UserProfile.svelte -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import { API_BASE_URL } from '$lib/config';
 
 	interface Props {
@@ -25,11 +25,7 @@
 	let user: UserProfileData | null = $state(null);
 	let isLoading = $state(true);
 	let errorMessage = $state('');
-	let token: string | null = null;
-
-	const unsubscribe = authStore.subscribe((auth) => {
-		token = auth.token;
-	});
+	let token = $derived(authState.token);
 
 	async function fetchUser() {
 		if (!userId) {
@@ -75,9 +71,6 @@
 
 	onMount(() => {
 		fetchUser();
-		return () => {
-			unsubscribe();
-		};
 	});
 </script>
 

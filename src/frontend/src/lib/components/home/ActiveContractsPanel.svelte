@@ -1,8 +1,6 @@
 <script lang="ts">
-
-
 	import { API_BASE_URL } from '$lib/config';
-	import { authStore } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
 	import type { Contract, ContractStatus } from '$lib/types';
 
 	interface Props {
@@ -21,12 +19,8 @@
 	let isEnriching = $state(false);
 
 	// Get current user and token
-	let token: string | null = null;
-	let currentUserId: string | null = null;
-	authStore.subscribe((auth) => {
-		token = auth.token;
-		currentUserId = auth.user?.id || null;
-	});
+	let token = $derived(authState.token);
+	let currentUserId = $derived(authState.user?.id ?? null);
 
 	// Define UserProfile type
 	type UserProfile = {
@@ -314,7 +308,9 @@
 			{/each}
 		</div>
 	{:else}
-		<div class="scrollable-content flex flex-1 flex-col overflow-y-auto pr-1 space-y-3 py-2 text-center">
+		<div
+			class="scrollable-content flex flex-1 flex-col space-y-3 overflow-y-auto py-2 pr-1 text-center"
+		>
 			<div class="mx-auto mb-1 w-fit rounded-full bg-slate-600/50 p-2">
 				<svg class="h-5 w-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path
