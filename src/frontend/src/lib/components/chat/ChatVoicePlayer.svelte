@@ -27,7 +27,8 @@
 	let loadedDuration = $state(0);
 	let failed = $state(false);
 	let currentSrc = $state('');
-	let renewing = false;
+	let renewing = $state(false);
+	let renewalAttempts = $state(0);
 
 	const total = $derived(duration > 0 ? duration : loadedDuration);
 	const progress = $derived(total > 0 ? Math.min(100, (current / total) * 100) : 0);
@@ -37,6 +38,7 @@
 			currentSrc = src;
 			failed = false;
 			current = 0;
+			renewalAttempts = 0;
 		}
 	});
 
@@ -97,17 +99,41 @@
 		}
 	}
 
+	async function retryPlayback(): Promise<void> {
+		renewalAttempts = 0;
+		const renewed = await renewSource(true);
+		failed = !renewed;
+	}
+
 	async function handleError(): Promise<void> {
 		failed = true;
 		playing = false;
-		await renewSource(false);
+
+		// Never loop forever on a missing or unreadable file. Two automatic
+		// attempts cover an expired link; after that the user gets Retry.
+		if (renewalAttempts >= 2) return;
+		renewalAttempts += 1;
+		const renewed = await renewSource(false);
+		failed = !renewed;
 	}
 </script>
 
 {#if !currentSrc || failed}
-	<div class="caption flex items-center gap-2 opacity-80" role="status">
+	<div class="caption flex flex-wrap items-center gap-2 opacity-80" role="status">
 		<WarningCircleIcon size={14} aria-hidden="true" />
 		<span>Audio unavailable</span>
+		{#if chatId && fallbackSrc}
+			<Button
+				variant="ghost"
+				size="xs"
+				class="h-auto px-1 py-0 underline"
+				onclick={() => void retryPlayback()}
+				loading={renewing}
+				loadingText="Retrying"
+			>
+				Retry
+			</Button>
+		{/if}
 	</div>
 {:else}
 	<div class="flex min-w-0 items-center gap-2.5">
@@ -146,6 +172,7 @@
 			onloadedmetadata={onLoaded}
 			onplay={() => {
 				playing = true;
+				renewalAttempts = 0;
 			}}
 			onpause={() => {
 				playing = false;
