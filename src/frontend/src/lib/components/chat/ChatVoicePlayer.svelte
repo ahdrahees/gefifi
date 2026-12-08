@@ -1,23 +1,44 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { Button } from '@moduix/svelte-tailwind/button';
 	import { PauseIcon, PlayIcon, WarningCircleIcon } from 'phosphor-svelte';
+	import apiClient from '$lib/api';
 
 	interface Props {
 		src?: string;
+		/** Chat id + raw stored voice path used to request a fresh signed URL. */
+		chatId?: string;
+		fallbackSrc?: string;
 		duration?: number;
 		label?: string;
 	}
 
-	let { src = '', duration = 0, label = 'Voice message' }: Props = $props();
+	let {
+		src = '',
+		chatId = '',
+		fallbackSrc = '',
+		duration = 0,
+		label = 'Voice message'
+	}: Props = $props();
 
 	let audioEl: HTMLAudioElement | undefined = $state();
 	let playing = $state(false);
 	let current = $state(0);
 	let loadedDuration = $state(0);
 	let failed = $state(false);
+	let currentSrc = $state('');
+	let renewing = false;
 
 	const total = $derived(duration > 0 ? duration : loadedDuration);
 	const progress = $derived(total > 0 ? Math.min(100, (current / total) * 100) : 0);
+
+	$effect(() => {
+		if (src && src !== currentSrc) {
+			currentSrc = src;
+			failed = false;
+			current = 0;
+		}
+	});
 
 	function formatClock(seconds: number): string {
 		if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -26,13 +47,45 @@
 		return `${minutes}:${String(rest).padStart(2, '0')}`;
 	}
 
+	async function renewSource(playAfter: boolean): Promise<boolean> {
+		if (renewing || !chatId || !fallbackSrc) return false;
+		renewing = true;
+
+		try {
+			const { url: fresh } = await apiClient.signChatVoiceUrl(chatId, fallbackSrc);
+			if (!fresh) return false;
+
+			currentSrc = fresh;
+			failed = false;
+			await tick();
+			audioEl?.load();
+
+			if (playAfter) {
+				await audioEl?.play();
+			}
+			return true;
+		} catch {
+			return false;
+		} finally {
+			renewing = false;
+		}
+	}
+
 	async function toggle(): Promise<void> {
-		if (!audioEl || failed) return;
+		if (!audioEl) return;
+
+		if (failed) {
+			const renewed = await renewSource(true);
+			if (!renewed) failed = true;
+			return;
+		}
+
 		try {
 			if (audioEl.paused) await audioEl.play();
 			else audioEl.pause();
 		} catch {
-			failed = true;
+			const renewed = await renewSource(true);
+			failed = !renewed;
 			playing = false;
 		}
 	}
@@ -43,9 +96,15 @@
 			loadedDuration = audioEl.duration;
 		}
 	}
+
+	async function handleError(): Promise<void> {
+		failed = true;
+		playing = false;
+		await renewSource(false);
+	}
 </script>
 
-{#if !src || failed}
+{#if !currentSrc || failed}
 	<div class="caption flex items-center gap-2 opacity-80" role="status">
 		<WarningCircleIcon size={14} aria-hidden="true" />
 		<span>Audio unavailable</span>
@@ -78,7 +137,7 @@
 
 		<audio
 			bind:this={audioEl}
-			{src}
+			src={currentSrc}
 			preload="metadata"
 			class="hidden"
 			ontimeupdate={() => {
@@ -95,10 +154,7 @@
 				playing = false;
 				current = 0;
 			}}
-			onerror={() => {
-				failed = true;
-				playing = false;
-			}}
+			onerror={() => void handleError()}
 		></audio>
 	</div>
 {/if}

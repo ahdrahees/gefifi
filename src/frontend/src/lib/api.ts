@@ -541,6 +541,9 @@ const apiClient = {
 		const suffix = queryString ? `?${queryString}` : '';
 		return request<MessagesResponse>(`/chat/${chatId}/messages${suffix}`, 'GET', undefined, true);
 	},
+	signChatVoiceUrl: (chatId: string, audioUrl: string): Promise<{ url: string }> => {
+		return request<{ url: string }>(`/chat/${chatId}/voice-url`, 'POST', { audioUrl }, true);
+	},
 	sendChatMessage: (chatId: string, data: ChatMessageData): Promise<Message> => {
 		return request<Message>(`/chat/${chatId}/messages`, 'POST', data, true);
 	},

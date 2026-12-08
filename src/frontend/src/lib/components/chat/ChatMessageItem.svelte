@@ -28,6 +28,7 @@
 		message: ChatMessageView;
 		currentUserId: string;
 		otherName: string;
+		chatId?: string;
 		requestTypeHint?: 'work' | 'material' | null;
 		onretry?: (messageId: string) => void;
 		ondiscard?: (messageId: string) => void;
@@ -37,6 +38,7 @@
 		message,
 		currentUserId,
 		otherName,
+		chatId = '',
 		requestTypeHint = null,
 		onretry,
 		ondiscard
@@ -259,6 +261,8 @@
 				{#key message.signedAudioUrl || message.audioUrl}
 					<ChatVoicePlayer
 						src={safeUrl(message.signedAudioUrl || message.audioUrl) ?? ''}
+						{chatId}
+						fallbackSrc={safeUrl(message.audioUrl) ?? ''}
 						duration={message.audioDuration ?? 0}
 						label={`Voice message from ${isOwn ? 'you' : otherName}`}
 					/>

@@ -916,6 +916,7 @@
 									message={item.message}
 									currentUserId={currentUser?.id ?? ''}
 									otherName={title}
+									{chatId}
 									{requestTypeHint}
 									onretry={retryMessage}
 									ondiscard={discardMessage}
