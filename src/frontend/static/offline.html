@@ -4,7 +4,8 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<meta name="robots" content="noindex" />
-		<meta name="theme-color" content="#F6F7F6" />
+		<meta name="theme-color" content="#F6F7F6" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#0D1110" media="(prefers-color-scheme: dark)" />
 		<title>Offline — Gefifi</title>
 		<style>
 			:root {
@@ -15,6 +16,11 @@
 				--muted: #5c6964;
 				--hairline: #e2e7e5;
 				--brand: #0b8564;
+				--brand-on-dark: #14c392;
+				--brand-soft: #e7f8f2;
+				--polarity: #111715;
+				--polarity-ink: #f2f5f4;
+				--polarity-muted: #a7b5af;
 				--action: #111715;
 				--action-ink: #ffffff;
 			}
@@ -27,6 +33,11 @@
 					--muted: #8f9e98;
 					--hairline: #242e2b;
 					--brand: #14c392;
+					--brand-on-dark: #14c392;
+					--brand-soft: #0e2b23;
+					--polarity: #090d0c;
+					--polarity-ink: #f2f5f4;
+					--polarity-muted: #8f9e98;
 					--action: #f2f5f4;
 					--action-ink: #0d1110;
 				}
@@ -45,41 +56,132 @@
 				background: var(--canvas);
 				color: var(--ink);
 				font-family:
-					'Geist Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-					'Segoe UI', sans-serif;
+					'Geist Variable',
+					ui-sans-serif,
+					system-ui,
+					-apple-system,
+					BlinkMacSystemFont,
+					'Segoe UI',
+					sans-serif;
+				-webkit-font-smoothing: antialiased;
 			}
 
-			main {
-				width: min(100%, 26rem);
+			.frame {
+				display: grid;
+				grid-template-columns: 1.08fr 0.92fr;
+				width: min(100%, 64rem);
+				min-height: 34rem;
+				overflow: hidden;
 				border: 1px solid var(--hairline);
 				border-radius: 12px;
 				background: var(--surface);
-				padding: 32px;
 				box-shadow:
 					0 1px 1px rgb(0 0 0 / 3%),
-					0 8px 16px -4px rgb(0 0 0 / 7%);
+					0 8px 16px -4px rgb(0 0 0 / 7%),
+					0 24px 32px -8px rgb(0 0 0 / 10%);
+			}
+
+			.brand-panel {
+				position: relative;
+				display: flex;
+				flex-direction: column;
+				justify-content: space-between;
+				gap: 40px;
+				overflow: hidden;
+				padding: 40px;
+				background: var(--polarity);
+				color: var(--polarity-ink);
+			}
+
+			.brand-panel::before {
+				position: absolute;
+				inset: 0;
+				background-image:
+					linear-gradient(to right, rgb(255 255 255 / 4%) 1px, transparent 1px),
+					linear-gradient(to bottom, rgb(255 255 255 / 4%) 1px, transparent 1px);
+				background-size: 32px 32px;
+				content: '';
+				pointer-events: none;
 			}
 
 			.brand {
+				position: relative;
 				display: flex;
 				align-items: center;
 				gap: 10px;
-				margin-bottom: 32px;
-			}
-
-			.brand img {
-				width: 28px;
-				height: 28px;
-			}
-
-			.brand span {
-				font-size: 16px;
+				font-size: 18px;
 				font-weight: 600;
 				letter-spacing: -0.02em;
 			}
 
+			.brand svg {
+				width: 30px;
+				height: 30px;
+				flex: none;
+				color: var(--brand-on-dark);
+			}
+
+			.signal {
+				position: relative;
+				align-self: center;
+				width: min(100%, 18rem);
+				aspect-ratio: 1;
+			}
+
+			.signal svg {
+				width: 100%;
+				height: 100%;
+				overflow: visible;
+			}
+
+			.signal .ring {
+				fill: none;
+				stroke: rgb(255 255 255 / 18%);
+				stroke-width: 1;
+			}
+
+			.signal .ring-strong {
+				fill: none;
+				stroke: var(--brand-on-dark);
+				stroke-width: 1.5;
+			}
+
+			.signal .cross {
+				stroke: rgb(255 255 255 / 10%);
+				stroke-width: 1;
+			}
+
+			.signal .node {
+				fill: var(--brand-on-dark);
+			}
+
+			.signal .slash {
+				stroke: var(--polarity-ink);
+				stroke-linecap: round;
+				stroke-width: 3;
+			}
+
+			.brand-foot {
+				position: relative;
+				display: flex;
+				flex-wrap: wrap;
+				gap: 8px 20px;
+				color: var(--polarity-muted);
+				font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 11px;
+				letter-spacing: 0.06em;
+				text-transform: uppercase;
+			}
+
+			.content {
+				display: flex;
+				flex-direction: column;
+				justify-content: center;
+				padding: 48px 44px;
+			}
+
 			.eyebrow {
-				margin: 0 0 8px;
+				margin: 0 0 12px;
 				color: var(--muted);
 				font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 				font-size: 11px;
@@ -88,27 +190,86 @@
 				text-transform: uppercase;
 			}
 
-			h1 {
-				margin: 0 0 12px;
-				font-size: 24px;
-				font-weight: 600;
-				line-height: 1.25;
-				letter-spacing: -0.04em;
+			.status {
+				display: inline-flex;
+				align-items: center;
+				gap: 7px;
+				align-self: flex-start;
+				margin-bottom: 20px;
+				border: 1px solid var(--hairline);
+				border-radius: 9999px;
+				background: var(--brand-soft);
+				padding: 5px 10px;
+				color: var(--brand);
+				font-size: 12px;
+				font-weight: 500;
 			}
 
-			p {
-				margin: 0 0 24px;
+			.status::before {
+				width: 6px;
+				height: 6px;
+				border-radius: 9999px;
+				background: currentColor;
+				content: '';
+			}
+
+			h1 {
+				margin: 0 0 16px;
+				font-size: clamp(2rem, 4vw, 2.75rem);
+				font-weight: 600;
+				line-height: 1.06;
+				letter-spacing: -0.045em;
+			}
+
+			.lede {
+				margin: 0 0 28px;
+				max-width: 32ch;
 				color: var(--muted);
-				font-size: 14px;
+				font-size: 16px;
 				line-height: 1.6;
 			}
 
+			.details {
+				display: grid;
+				gap: 1px;
+				margin: 0 0 28px;
+				overflow: hidden;
+				border: 1px solid var(--hairline);
+				border-radius: 8px;
+				background: var(--hairline);
+			}
+
+			.detail {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 16px;
+				padding: 11px 13px;
+				background: var(--surface);
+			}
+
+			.detail dt {
+				color: var(--muted);
+				font-size: 12px;
+			}
+
+			.detail dd {
+				margin: 0;
+				font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 12px;
+				font-weight: 500;
+			}
+
+			.detail dd.available {
+				color: var(--brand);
+			}
+
 			button {
-				width: 100%;
 				min-height: 40px;
 				border: 0;
 				border-radius: 6px;
 				background: var(--action);
+				padding: 0 24px;
 				color: var(--action-ink);
 				font: inherit;
 				font-size: 14px;
@@ -125,40 +286,119 @@
 				outline-offset: 2px;
 			}
 
-			.status {
-				display: inline-flex;
-				align-items: center;
-				gap: 6px;
-				margin-bottom: 16px;
-				color: var(--brand);
+			.hint {
+				margin: 16px 0 0;
+				color: var(--muted);
 				font-size: 12px;
-				font-weight: 500;
+				line-height: 1.5;
 			}
 
-			.status::before {
-				content: '';
-				width: 6px;
-				height: 6px;
-				border-radius: 9999px;
-				background: currentColor;
+			@media (max-width: 760px) {
+				body {
+					padding: 0;
+					background: var(--surface);
+				}
+
+				.frame {
+					grid-template-columns: 1fr;
+					width: 100%;
+					min-height: 100vh;
+					border: 0;
+					border-radius: 0;
+					box-shadow: none;
+				}
+
+				.brand-panel {
+					min-height: 14rem;
+					gap: 24px;
+					padding: 28px 24px;
+				}
+
+				.signal {
+					position: absolute;
+					top: -4rem;
+					right: -5rem;
+					width: 16rem;
+					opacity: 0.65;
+				}
+
+				.brand-foot {
+					display: none;
+				}
+
+				.content {
+					padding: 36px 24px 48px;
+				}
+
+				.lede {
+					max-width: none;
+				}
 			}
 		</style>
 	</head>
 	<body>
-		<main>
-			<div class="brand">
-				<img src="/logo.svg" alt="" width="28" height="28" />
-				<span>Gefifi</span>
-			</div>
+		<main class="frame">
+			<section class="brand-panel" aria-label="Gefifi">
+				<div class="brand">
+					<svg viewBox="0 0 512 512" aria-hidden="true">
+						<path
+							fill="currentColor"
+							d="M 243 19 Q 256 8 269 19 L 358 95 L 358 48 Q 358 34 372 34 L 400 34 Q 414 34 414 48 L 414 143 L 481 200 Q 488 206 488 215 L 488 223 Q 488 237 474 237 L 392 237 Q 385 237 380 233 L 264 134 Q 256 128 248 134 L 153 216 Q 148 220 148 228 L 148 394 A 24 24 0 0 0 172 418 L 368 418 A 29 29 0 0 0 368 360 L 268 360 Q 254 360 254 346 L 254 296 Q 254 282 268 282 L 474 282 Q 488 282 488 296 L 488 418 A 84 84 0 0 1 404 502 L 140 502 A 84 84 0 0 1 56 418 L 56 239 L 26 239 Q 12 239 12 226 Q 12 217 19 211 L 243 19 Z"
+						/>
+					</svg>
+					<span>Gefifi</span>
+				</div>
 
-			<p class="eyebrow">Connection</p>
-			<div class="status">Offline</div>
-			<h1>You’re offline.</h1>
-			<p>
-				Gefifi needs a connection to load your requests, quotes, contracts, and messages. Check
-				your network and try again.
-			</p>
-			<button type="button" onclick="window.location.reload()">Try again</button>
+				<div class="signal" aria-hidden="true">
+					<svg viewBox="0 0 240 240">
+						<circle class="ring" cx="120" cy="120" r="104" />
+						<circle class="ring" cx="120" cy="120" r="74" />
+						<circle class="ring-strong" cx="120" cy="120" r="44" />
+						<path class="cross" d="M 120 0 V 240 M 0 120 H 240" />
+						<circle class="node" cx="120" cy="120" r="7" />
+						<path class="slash" d="M 44 196 L 196 44" />
+					</svg>
+				</div>
+
+				<div class="brand-foot">
+					<span>Requests</span>
+					<span>Quotes</span>
+					<span>Contracts</span>
+					<span>Messages</span>
+				</div>
+			</section>
+
+			<section class="content">
+				<p class="eyebrow">Connection</p>
+				<div class="status">Offline</div>
+				<h1>You’re offline.</h1>
+				<p class="lede">
+					Gefifi needs a connection to load your workspace. Pages you’ve already visited may still
+					open, but requests, quotes, contracts, and messages need a connection.
+				</p>
+
+				<dl class="details">
+					<div class="detail">
+						<dt>Network</dt>
+						<dd>Unavailable</dd>
+					</div>
+					<div class="detail">
+						<dt>Cached pages</dt>
+						<dd class="available">May open</dd>
+					</div>
+					<div class="detail">
+						<dt>Live data</dt>
+						<dd>Paused</dd>
+					</div>
+				</dl>
+
+				<div>
+					<button type="button" onclick="window.location.reload()">Try again</button>
+				</div>
+				<p class="hint">
+					Check Wi‑Fi or mobile data, then reload. We’ll take you back to the workspace.
+				</p>
+			</section>
 		</main>
 	</body>
 </html>
