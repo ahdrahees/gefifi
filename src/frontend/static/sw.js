@@ -4,13 +4,17 @@
 /** @type {ServiceWorkerGlobalScope} */
 const sw = /** @type {any} */ (self);
 
-const CACHE_NAME = 'gefifi-v1';
+// Bump this when the app shell or precache list changes. The activate handler
+// deletes every older `gefifi-*` cache.
+const CACHE_NAME = 'gefifi-v2';
 const STATIC_CACHE_URLS = [
 	'/',
-	'/chat',
-	'/my-requests',
+	'/logo.svg',
+	'/requests',
+	'/opportunities',
 	'/find-professionals',
 	'/contracts',
+	'/chat',
 	'/offline.html'
 ];
 

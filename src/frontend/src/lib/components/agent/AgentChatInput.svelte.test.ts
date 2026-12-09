@@ -2,12 +2,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AgentChatInput from './AgentChatInput.svelte';
 
-vi.mock('$lib/stores/auth', async () => {
-	const { writable } = await import('svelte/store');
-	return {
-		authStore: writable({ token: 'test-token', user: null, isAuthenticated: true })
-	};
-});
+vi.mock('$lib/states/auth.svelte', () => ({
+	authState: {
+		token: 'test-token',
+		user: null,
+		isAuthenticated: true,
+		error: null,
+		isLoading: false
+	}
+}));
 
 type RecorderHandler<T> = ((event: T) => void) | null;
 
@@ -472,9 +475,7 @@ describe('AgentChatInput dictation', () => {
 		await quickTap(mic);
 
 		await waitFor(() =>
-			expect(
-				screen.getByText('Dictation timed out. Try a shorter recording.')
-			).toBeTruthy()
+			expect(screen.getByText('Dictation timed out. Try a shorter recording.')).toBeTruthy()
 		);
 	});
 });

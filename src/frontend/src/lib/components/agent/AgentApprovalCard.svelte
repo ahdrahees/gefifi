@@ -225,7 +225,7 @@
 				images: await uploadWorkImages(files)
 			} as unknown as WorkRequestPayload;
 			const created = await apiClient.createWorkRequest(payload);
-			return { href: `/my-requests/${created.id}`, label: 'Request created' };
+			return { href: `/requests/${created.id}?type=work`, label: 'Request created' };
 		}
 
 		if (approval.action === 'material_request') {
@@ -243,7 +243,7 @@
 					error = 'Request created, but attachments failed. Open it to retry.';
 				}
 			}
-			return { href: `/material-requests/${created.id}`, label: 'Request created' };
+			return { href: `/requests/${created.id}?type=material`, label: 'Request created' };
 		}
 
 		if (approval.action === 'contract') {
@@ -260,11 +260,9 @@
 			await apiClient.updateQuoteStatus(quoteId, 'accepted');
 			const requestId = String(approval.payload.requestId ?? '');
 			const requestType = String(approval.payload.requestType ?? '');
-			if (requestId && requestType === 'material') {
-				return { href: `/material-requests/${requestId}`, label: 'Quote accepted' };
-			}
 			if (requestId) {
-				return { href: `/my-requests/${requestId}`, label: 'Quote accepted' };
+				const type = requestType === 'material' ? 'material' : 'work';
+				return { href: `/requests/${requestId}?type=${type}&tab=quotes`, label: 'Quote accepted' };
 			}
 			return { href: '', label: 'Quote accepted' };
 		}
@@ -291,11 +289,7 @@
 			// The backend record is the source of truth. Only one browser or
 			// device can claim the card, and a completed record is returned to
 			// every later opener instead of running the action again.
-			const claim = await apiClient.claimAgentApproval(
-				approval.id,
-				claimToken,
-				approval.action
-			);
+			const claim = await apiClient.claimAgentApproval(approval.id, claimToken, approval.action);
 			if (claim.status === 'completed') {
 				markDone(claim.href ?? '', claim.label ?? 'Already confirmed', claimToken, false);
 				return;
@@ -316,9 +310,7 @@
 			// timeouts may have committed; keep the claim so the idempotency
 			// key can resolve the retry instead of creating a duplicate.
 			const mayHaveCommitted =
-				cause instanceof ApiError
-					? cause.status >= 500
-					: cause instanceof TypeError;
+				cause instanceof ApiError ? cause.status >= 500 : cause instanceof TypeError;
 			if (claimed && !mayHaveCommitted) {
 				try {
 					await apiClient.releaseAgentApproval(approval.id, claimToken);

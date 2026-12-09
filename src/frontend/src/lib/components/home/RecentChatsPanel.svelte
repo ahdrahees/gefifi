@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { authStore, type AuthUser } from '$lib/stores/auth';
+	import { authState } from '$lib/states/auth.svelte';
+	import type { AuthUser } from '$lib/types';
 	import { realtimeChatService } from '$lib/services/realtimeChat';
 	import apiClient from '$lib/api';
 	import type { Chat, EnrichedChat, UserProfileUI } from '$lib/types';
@@ -15,7 +16,7 @@
 
 	let { recentChats = $bindable([]) }: Props = $props();
 
-	let currentUser: AuthUser | null = $derived($authStore.user);
+	let currentUser: AuthUser | null = $derived(authState.user);
 	let fetchedUserProfiles = new SvelteMap<string, UserProfileUI>();
 	let chatsUnsubscribe: Unsubscribe | null = $state(null);
 

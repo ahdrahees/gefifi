@@ -15,6 +15,18 @@ Object.defineProperty(window, 'matchMedia', {
 	}))
 });
 
+// jsdom does not implement ResizeObserver; ModUIX scroll areas use it.
+class MockResizeObserver {
+	observe = vi.fn();
+	unobserve = vi.fn();
+	disconnect = vi.fn();
+}
+
+Object.defineProperty(window, 'ResizeObserver', {
+	writable: true,
+	value: MockResizeObserver
+});
+
 // jsdom does not implement IntersectionObserver; the landing page uses it.
 class MockIntersectionObserver {
 	root = null;

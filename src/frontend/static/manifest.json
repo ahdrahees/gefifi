@@ -1,11 +1,12 @@
 {
-	"name": "GEFIFI",
-	"short_name": "GEFIFI",
-	"description": "Construction collaboration made simple",
-	"start_url": "/",
+	"id": "/",
+	"name": "Gefifi",
+	"short_name": "Gefifi",
+	"description": "Turn a construction brief into a structured request, quotes, and a contract you approve.",
+	"start_url": "/home",
 	"display": "standalone",
-	"background_color": "#0f172a",
-	"theme_color": "#10b981",
+	"background_color": "#F6F7F6",
+	"theme_color": "#F6F7F6",
 	"orientation": "portrait-primary",
 	"scope": "/",
 	"lang": "en",
@@ -62,10 +63,10 @@
 	],
 	"shortcuts": [
 		{
-			"name": "New Request",
-			"short_name": "New Request",
-			"description": "Create a new work or material request",
-			"url": "/customer/create-request",
+			"name": "New work request",
+			"short_name": "New request",
+			"description": "Create a work or material request",
+			"url": "/requests/new?type=work",
 			"icons": [
 				{
 					"src": "/icons/shortcut-new-request.png",
@@ -74,9 +75,9 @@
 			]
 		},
 		{
-			"name": "My Chats",
+			"name": "Chats",
 			"short_name": "Chats",
-			"description": "View your conversations",
+			"description": "Open your conversations",
 			"url": "/chat",
 			"icons": [
 				{
@@ -84,22 +85,18 @@
 					"sizes": "96x96"
 				}
 			]
-		}
-	],
-	"screenshots": [
-		{
-			"src": "/screenshots/desktop-home.png",
-			"sizes": "1280x720",
-			"type": "image/png",
-			"form_factor": "wide",
-			"label": "GEFIFI Dashboard - Construction project management interface"
 		},
 		{
-			"src": "/screenshots/mobile-chat.png",
-			"sizes": "390x844",
-			"type": "image/png",
-			"form_factor": "narrow",
-			"label": "GEFIFI Mobile Chat - Real-time messaging with construction professionals"
+			"name": "Contracts",
+			"short_name": "Contracts",
+			"description": "Open your contracts and signatures",
+			"url": "/contracts",
+			"icons": [
+				{
+					"src": "/icons/icon-96x96.png",
+					"sizes": "96x96"
+				}
+			]
 		}
 	]
 }

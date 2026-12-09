@@ -1,5 +1,4 @@
-import { get } from 'svelte/store';
-import { authStore } from './stores/auth';
+import { getAuthState } from './states/auth.svelte';
 import { ApiError, type ApiErrorData } from './api';
 import { AGENT_API_URL } from './config';
 import type {
@@ -29,7 +28,7 @@ async function request<T>(
 	}
 
 	if (requiresAuth) {
-		const { token } = get(authStore); // Get current auth state synchronously
+		const { token } = getAuthState(); // Get current auth state synchronously
 
 		if (!token) {
 			console.error('API Request Error: No token available for authenticated request to', endpoint);
@@ -107,7 +106,7 @@ async function* streamRequest<T>(
 	}
 
 	if (requiresAuth) {
-		const { token } = get(authStore);
+		const { token } = getAuthState();
 		if (!token) throw new ApiError('Authentication token is missing. Please log in.', 401);
 		headers['Authorization'] = `Bearer ${token}`;
 		if (method !== 'GET') {

@@ -20,6 +20,14 @@ steps:
       - '--platform=managed'
       - '--service-account=591968131600-compute@developer.gserviceaccount.com'
       - '--set-secrets=JWT_SECRET=JWT_SECRET:latest,GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest,GCP_PROJECT_ID=GCP_PROJECT_ID:latest,GCS_BUCKET_NAME=GCS_BUCKET_NAME:latest,GCS_AUDIO_BUCKET_NAME=GCS_AUDIO_BUCKET_NAME:latest,ALLOWED_ORIGINS=ALLOWED_ORIGINS:latest,TWILIO_ACCOUNT_SID=TWILIO_ACCOUNT_SID:latest,TWILIO_AUTH_TOKEN=TWILIO_AUTH_TOKEN:latest,TWILIO_VERIFY_SERVICE_SID=TWILIO_VERIFY_SERVICE_SID:latest,GROQ_API_KEY=GROQ_API_KEY:latest'
+      # Only needed while the QA frontend (Vite) proxies this deployed backend.
+      # If local dev uses the local backend, both sides already share the dev
+      # client and this extra audience can be removed. Client IDs are public.
+      #
+      # `--update-env-vars` merges with the existing service environment, so it
+      # adds GOOGLE_CLIENT_IDS without dropping the secret-backed
+      # GOOGLE_CLIENT_ID (the production audience) configured above.
+      - '--update-env-vars=GOOGLE_CLIENT_IDS=591968131600-93odi0287e0sdqvj29h7nfqden0234tr.apps.googleusercontent.com'
 images:
   - 'gcr.io/$PROJECT_ID/gefifi-backend:$COMMIT_SHA'
 options:

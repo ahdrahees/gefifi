@@ -1,6 +1,4 @@
-import { authStore } from '$lib/stores/auth';
 import { goto } from '$app/navigation';
-import { get } from 'svelte/store';
 import type { HandleClientError, NavigationEvent } from '@sveltejs/kit';
 
 /**
@@ -9,36 +7,36 @@ import type { HandleClientError, NavigationEvent } from '@sveltejs/kit';
  * @type {import('@sveltejs/kit').HandleClientError}
  */
 export const handleError: HandleClientError = ({ error, event }) => {
-  console.error('[GEFIFI Client Error Hook] An error occurred:', {
-    error,
-    routeId: event.route.id,
-    url: event.url.pathname
-  });
+	console.error('[GEFIFI Client Error Hook] An error occurred:', {
+		error,
+		routeId: event.route.id,
+		url: event.url.pathname
+	});
 
-  // You can customize the error object returned to your $error.svelte page
-  const status = (error as any)?.status || 500;
-  let message = 'An unexpected error occurred. Please try refreshing the page.';
+	// You can customize the error object returned to your $error.svelte page
+	const status = (error as any)?.status || 500;
+	let message = 'An unexpected error occurred. Please try refreshing the page.';
 
-  if (error instanceof Error) {
-    // For specific known errors, you might want custom messages
-    // For example, if it's an ApiError from your API client
-    if ((error as any).name === 'ApiError') {
-      message = (error as any).data?.message || error.message || 'An API error occurred.';
-    } else {
-      message = error.message;
-    }
-  } else if (typeof error === 'string') {
-    message = error;
-  }
+	if (error instanceof Error) {
+		// For specific known errors, you might want custom messages
+		// For example, if it's an ApiError from your API client
+		if ((error as any).name === 'ApiError') {
+			message = (error as any).data?.message || error.message || 'An API error occurred.';
+		} else {
+			message = error.message;
+		}
+	} else if (typeof error === 'string') {
+		message = error;
+	}
 
-  // Example: Send to an error tracking service
-  // Sentry.captureException(error, { extra: { event } });
+	// Example: Send to an error tracking service
+	// Sentry.captureException(error, { extra: { event } });
 
-  return {
-    message: `Oops! ${message}`,
-    status,
-    errorId: 'CLIENT_HOOK_ERROR'
-  };
+	return {
+		message: `Oops! ${message}`,
+		status,
+		errorId: 'CLIENT_HOOK_ERROR'
+	};
 };
 
 /*
@@ -55,8 +53,8 @@ export const handleError: HandleClientError = ({ error, event }) => {
  *
  * 1. Root Layout (`src/routes/+layout.svelte` or `src/routes/+layout.ts`):
  *    - For client-side navigation checks after initial load:
- *      In `+layout.svelte`, use `onMount` to subscribe to the `authStore`.
- *      Inside the subscription, check `currentAuth.isLoggedIn` and `currentAuth.isLoading`.
+ *      In `+layout.svelte`, read `authState` inside an `$effect`.
+ *      Inside the effect, check `currentAuth.isAuthenticated` and `currentAuth.isLoading`.
  *      If `!currentAuth.isLoading`, then you can perform redirects using `goto()`.
  *      Alternatively, use SvelteKit's `beforeNavigate` function from `$app/navigation`
  *      within `+layout.svelte` for more granular control over navigation attempts.
@@ -64,7 +62,7 @@ export const handleError: HandleClientError = ({ error, event }) => {
  * 2. `load` Functions (`+layout.ts` or `+page.ts`):
  *    - For protection during initial page load (both server-side and client-side hydration)
  *      and subsequent client-side navigations.
- *    - In a `load` function, you can check authentication status (e.g., from `authStore`
+ *    - In a `load` function, you can check authentication status (e.g., from `authState`
  *      if running on the client, or from session/cookies if on the server via `event.locals`).
  *    - Use `redirect()` from `@sveltejs/kit` to perform redirects within `load` functions.
  *
@@ -79,54 +77,40 @@ export const handleError: HandleClientError = ({ error, event }) => {
 // In a root +layout.svelte or (app)/+layout.svelte:
 
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state'; // To get current path/route information
   import { goto } from '$app/navigation';
-  import { authStore } from '$lib/stores/auth';
+  import { authState } from '$lib/states/auth.svelte';
 
-  onMount(() => {
-    if (browser) {
-      const unsubscribe = authStore.subscribe(currentAuth => {
-        // Wait for the auth store to finish its initial loading
-        if (currentAuth.isLoading) {
-          // console.log('[Layout] Auth store is loading, waiting for definitive state...');
-          return;
-        }
+  $effect(() => {
+    if (!browser) return;
 
-        const currentPath = page.url.pathname;
-        const currentRouteId = page.route.id;
+    // Wait for auth to finish its initial loading attempt
+    if (authState.isLoading) {
+      return;
+    }
 
-        // Determine if the current route is an "app" route (needs protection)
-        // This assumes your protected routes are under a group like (app)
-        // or you have another way to identify them (e.g., from page.data)
-        const isAppRoute = currentRouteId?.includes('(app)'); // Adjust based on your route grouping
+    const currentPath = page.url.pathname;
+    const currentRouteId = page.route.id;
 
-        // Auth pages that logged-in users should be redirected away from
-        const isAuthRoute = currentRouteId === '/auth/login' || currentRouteId === '/auth/register';
+    // Determine if the current route is an "app" route (needs protection)
+    // This assumes your protected routes are under a group like (app)
+    // or you have another way to identify them (e.g., from page.data)
+    const isAppRoute = currentRouteId?.includes('(app)'); // Adjust based on your route grouping
 
-        // console.log(`[Layout Check] Path: ${currentPath}, RouteID: ${currentRouteId}, LoggedIn: ${currentAuth.isLoggedIn}`);
+    // Auth pages that logged-in users should be redirected away from
+    const isAuthRoute = currentRouteId === '/auth/login' || currentRouteId === '/auth/register';
 
-        if (isAppRoute && !currentAuth.isLoggedIn) {
-          // console.log(`[Layout] User not logged in, trying to access ${currentPath}. Redirecting to /auth/login.`);
-          if (currentPath !== '/auth/login') { // Prevent loop if login is somehow in (app)
-            goto('/auth/login', { replaceState: true });
-          }
-        }
+    if (isAppRoute && !authState.isAuthenticated) {
+      if (currentPath !== '/auth/login') { // Prevent loop if login is somehow in (app)
+        goto('/auth/login', { replaceState: true });
+      }
+    }
 
-        if (isAuthRoute && currentAuth.isLoggedIn) {
-          // console.log(`[Layout] User logged in, trying to access ${currentPath}. Redirecting to /home.`);
-          if (currentPath !== '/home') { // Prevent loop if homepage is somehow an auth route
-            goto('/home', { replaceState: true });
-          }
-        }
-      });
-
-      // Call loadUserFromStorage if it's not automatically called on store import
-      // and needs to be triggered by the layout. (It's currently called on import in auth.ts)
-      // authStore.loadUserFromStorage();
-
-      return unsubscribe; // Cleanup subscription on component destroy
+    if (isAuthRoute && authState.isAuthenticated) {
+      if (currentPath !== '/home') { // Prevent loop if homepage is somehow an auth route
+        goto('/home', { replaceState: true });
+      }
     }
   });
 </script>

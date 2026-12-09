@@ -1,7 +1,6 @@
 <!-- src/frontend/src/lib/components/forms/EditWorkRequestForm.svelte -->
 <script lang="ts">
-	import { get } from 'svelte/store';
-	import { authStore } from '$lib/stores/auth';
+	import { getAuthState } from '$lib/states/auth.svelte';
 	import { API_BASE_URL } from '$lib/config';
 	import type { WorkRequest } from '$lib/types';
 
@@ -21,9 +20,7 @@
 		category: workRequest.category || 'General',
 		expectedCost: workRequest.expectedCost || '',
 		timeline:
-			workRequest.timeline && workRequest.timeline !== 'Not specified'
-				? workRequest.timeline
-				: '',
+			workRequest.timeline && workRequest.timeline !== 'Not specified' ? workRequest.timeline : '',
 		materialsSuggested: workRequest.materialsSuggested || '',
 		images: [...(workRequest.images || [])]
 	});
@@ -127,7 +124,7 @@
 			return [];
 		}
 
-		const currentAuth = get(authStore);
+		const currentAuth = getAuthState();
 		const token = currentAuth.token;
 
 		if (!token) {

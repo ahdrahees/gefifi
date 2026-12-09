@@ -1,5 +1,7 @@
 <!-- gefifi-2/src/frontend/src/lib/components/AttachmentList.svelte -->
 <script lang="ts">
+	import { safeUrl } from '$lib/safeUrl';
+
 	// This interface should ideally match the one in `src/lib/types.ts`
 	// For component reusability, we define the expected shape here.
 	interface Attachment {
@@ -145,9 +147,9 @@
 				{#if isViewable(attachment.fileType, attachment.fileName)}
 					<!-- Viewable files - click to view in new tab -->
 					<a
-						href={attachment.filePath}
+						href={safeUrl(attachment.filePath) ?? undefined}
 						target="_blank"
-						rel="noopener noreferrer"
+						rel="external noopener noreferrer"
 						class="group relative block cursor-pointer overflow-hidden rounded-xl border border-slate-600/30 bg-gradient-to-r from-slate-800/50 to-slate-700/30 p-4 shadow-lg backdrop-blur-sm transition-all duration-200 hover:scale-[1.02] hover:border-slate-500/50 hover:from-slate-700/60 hover:to-slate-600/40 hover:shadow-xl"
 						aria-label="View {attachment.fileName} in new tab"
 					>
@@ -221,7 +223,9 @@
 				{:else}
 					<!-- Non-viewable files - click to download (no new tab) -->
 					<a
-						href={attachment.filePath}
+						href={safeUrl(attachment.filePath) ?? undefined}
+						target="_blank"
+						rel="external noopener noreferrer"
 						download={attachment.fileName}
 						class="group relative block cursor-pointer overflow-hidden rounded-xl border border-slate-600/30 bg-gradient-to-r from-slate-800/50 to-slate-700/30 p-4 shadow-lg backdrop-blur-sm transition-all duration-200 hover:scale-[1.02] hover:border-slate-500/50 hover:from-slate-700/60 hover:to-slate-600/40 hover:shadow-xl"
 						aria-label="Download {attachment.fileName}"

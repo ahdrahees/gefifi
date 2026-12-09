@@ -5,6 +5,10 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
+	server: {
+		// Local QA tooling lives under .tmp; never let the file watcher follow it.
+		watch: { ignored: ['**/.tmp/**'] }
+	},
 	build: {
 		sourcemap: false
 	},

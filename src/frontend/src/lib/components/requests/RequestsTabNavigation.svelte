@@ -1,7 +1,7 @@
 <!-- src/frontend/src/lib/components/requests/RequestsTabNavigation.svelte -->
 <script lang="ts">
 	import type { StatusTab } from '$lib/types';
-	import type { AuthUser } from '$lib/stores/auth';
+	import type { AuthUser } from '$lib/types';
 
 	interface Props {
 		activeTab: StatusTab;

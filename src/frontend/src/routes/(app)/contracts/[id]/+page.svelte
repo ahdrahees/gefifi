@@ -1,1626 +1,1418 @@
-<!-- gefifi-2/src/frontend/src/routes/(app)/contracts/[id]/+page.svelte -->
-
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
-	import { authStore, type AuthUser } from '$lib/stores/auth';
-	import { API_BASE_URL } from '$lib/config';
-	import AttachmentList from '$lib/components/AttachmentList.svelte';
-	import ContractComments from '$lib/components/ContractComments.svelte';
-	import ContractLinking from '$lib/components/contracts/ContractLinking.svelte';
-	import FileUpload from '$lib/components/FileUpload.svelte';
-	import type { Chat, Contract } from '$lib/types';
-	import type { Unsubscriber } from 'svelte/store';
-	import Avatar from '$lib/components/Avatar.svelte';
-	import apiClient from '$lib/api';
-	import type { JsonObject } from '$lib/types/json';
+	import {
+		Alert,
+		AlertActions,
+		AlertContent,
+		AlertDescription,
+		AlertIndicator,
+		AlertTitle
+	} from '@moduix/svelte-tailwind/alert';
+	import { Avatar, AvatarFallback } from '@moduix/svelte-tailwind/avatar';
+	import { Badge, type BadgeVariant } from '@moduix/svelte-tailwind/badge';
+	import { Button } from '@moduix/svelte-tailwind/button';
+	import { Card, CardBody } from '@moduix/svelte-tailwind/card';
+	import {
+		Dialog,
+		DialogBackdrop,
+		DialogBody,
+		DialogCloseIcon,
+		DialogCloseTrigger,
+		DialogContent,
+		DialogDescription,
+		DialogFooter,
+		DialogHeader,
+		DialogPositioner,
+		DialogTitle
+	} from '@moduix/svelte-tailwind/dialog';
+	import {
+		Empty,
+		EmptyActions,
+		EmptyContent,
+		EmptyDescription,
+		EmptyIcon,
+		EmptyTitle
+	} from '@moduix/svelte-tailwind/empty';
+	import { Field, FieldHelperText, FieldLabel } from '@moduix/svelte-tailwind/field';
+	import { Skeleton } from '@moduix/svelte-tailwind/skeleton';
+	import {
+		Tabs,
+		TabsContent,
+		TabsIndicator,
+		TabsList,
+		TabsTrigger
+	} from '@moduix/svelte-tailwind/tabs';
+	import { Textarea } from '@moduix/svelte-tailwind/textarea';
+	import {
+		ArrowLeftIcon,
+		ArrowRightIcon,
+		CalendarBlankIcon,
+		ChatsCircleIcon,
+		CheckCircleIcon,
+		ClockIcon,
+		CurrencyInrIcon,
+		DownloadSimpleIcon,
+		FileTextIcon,
+		PaperclipIcon,
+		PencilSimpleIcon,
+		SealCheckIcon,
+		SignatureIcon,
+		SparkleIcon,
+		WarningCircleIcon
+	} from 'phosphor-svelte';
+	import { openAgent, setAgentContext } from '$lib/agent/agentUi.svelte';
+	import apiClient, { ApiError } from '$lib/api';
+	import {
+		formatDate,
+		formatDateTime,
+		formatFileSize,
+		formatMoney,
+		formatRelativeTime,
+		formatStatus
+	} from '$lib/format';
+	import { authState } from '$lib/states/auth.svelte';
+	import { safeUrl } from '$lib/safeUrl';
+	import type { Attachment, AuthUser, Contract, ContractComment, ContractStatus } from '$lib/types';
 
-	// Define UserProfile, similar to other pages
-	// type UserProfile = {
-	// 	id: string;
-	// 	email: string;
-	// 	userType: 'customer' | 'expert' | 'supplier' | 'admin' | string;
-	// 	profile?: {
-	// 		// Profile is optional itself
-	// 		fullName?: string;
-	// 		companyName?: string;
-	// 		expertise?: string;
-	// 		category?: string;
-	// 		location?: string;
-	// 		avatarUrl?: string;
-	// 	};
-	// };
+	type TabKey = 'agreement' | 'discussion' | 'signatures' | 'files';
 
-	// Define RequestInfo for fetching title
-	type RequestInfo = {
-		id: string;
-		title: string;
-	};
-
-	type ContractDetail = Contract & {
-		// For display - to be fetched or passed
-		customerName?: string;
-		customerAvatarUrl?: string;
-		expertSupplierName?: string;
-		expertSupplierAvatarUrl?: string;
-		requestTitle?: string;
-	};
-
-	let currentUser = $state<AuthUser | null>(null);
-	let token: string | null = null;
-	let contract = $state<ContractDetail | null>(null);
-	let customerProfile: AuthUser | null = $state(null);
-	let expertSupplierProfile: AuthUser | null = $state(null);
-	let isLoading = $state(true);
-	let errorMessage = $state('');
-	let chatId: string | null = $state(null);
-	let contractIdFromUrl: string | null | undefined = $state(null);
-	let isSigning = $state(false);
-	let signMessage = $state('');
-
-	// Signature modal state
-	let showSignatureModal = $state(false);
-	let signatureComment = $state('');
-	let signatureFiles = $state<File[]>([]);
-	let isSignatureCommentValid = false;
-
-	// Revision request modal state
-	let showRevisionModal = $state(false);
-	let revisionComment = $state('');
-	let revisionFiles = $state<File[]>([]);
-	let isRevisionCommentValid = $state(false);
-	let isSubmittingRevision = $state(false);
-
-	authStore.subscribe((auth) => {
-		currentUser = auth.user;
-		token = auth.token;
+	const id = $derived(page.params.id ?? '');
+	const activeTab = $derived.by((): TabKey => {
+		const value = page.url.searchParams.get('tab');
+		return value === 'discussion' || value === 'signatures' || value === 'files'
+			? value
+			: 'agreement';
 	});
 
-	async function fetchContractDetails(id: string) {
+	let currentUser = $derived(authState.user);
+
+	let contract = $state<Contract | null>(null);
+	let customer = $state<AuthUser | null>(null);
+	let provider = $state<AuthUser | null>(null);
+	let requestTitle = $state('');
+
+	let isLoading = $state(true);
+	let notFound = $state(false);
+	let accessDenied = $state(false);
+	let errorMessage = $state('');
+	let errorStatus = $state<number | null>(null);
+
+	let requestSequence = 0;
+
+	const isCurrentUserCustomer = $derived(
+		Boolean(contract && currentUser && contract.customerId === currentUser.id)
+	);
+	const isCurrentUserProvider = $derived(
+		Boolean(contract && currentUser && contract.expertSupplierId === currentUser.id)
+	);
+	const isParticipant = $derived(isCurrentUserCustomer || isCurrentUserProvider);
+
+	const providerRole = $derived(
+		contract?.workRequestId ? 'Expert' : contract?.materialRequestId ? 'Supplier' : 'Provider'
+	);
+	const typeLabel = $derived(
+		contract?.workRequestId
+			? 'Expert contract'
+			: contract?.materialRequestId
+				? 'Material contract'
+				: 'Contract'
+	);
+	const status = $derived(contract?.status ?? 'draft');
+
+	const otherPartyId = $derived(
+		contract ? (isCurrentUserCustomer ? contract.expertSupplierId : contract.customerId) : ''
+	);
+	const otherPartyUser = $derived(isCurrentUserCustomer ? provider : customer);
+	const otherPartyName = $derived(
+		displayName(otherPartyUser, isCurrentUserCustomer ? 'provider' : 'customer', otherPartyId)
+	);
+	const otherPartyInitials = $derived(initialsOf(otherPartyName));
+
+	const title = $derived.by((): string => {
+		if (!contract) return 'Contract';
+		if (requestTitle.trim()) return requestTitle.trim();
+
+		const summary = contract.agreementSummary?.trim();
+		if (summary) return firstLine(summary);
+
+		const details = contract.workDetails?.trim();
+		if (details) return firstLine(details);
+
+		return 'Contract';
+	});
+
+	const requestHref = $derived.by((): string | null => {
+		if (!contract) return null;
+		if (contract.workRequestId) return `/requests/${contract.workRequestId}?type=work`;
+		if (contract.materialRequestId) return `/requests/${contract.materialRequestId}?type=material`;
+		return null;
+	});
+
+	const comments = $derived.by((): ContractComment[] => {
+		const list = contract?.comments ?? [];
+		return [...list].sort((a, b) => timeOf(a.timestamp) - timeOf(b.timestamp));
+	});
+
+	const attachments = $derived.by((): Attachment[] => contract?.attachments ?? []);
+
+	const balance = $derived.by((): number | null => {
+		if (!contract || contract.totalAmount === undefined || contract.totalAmount === null) {
+			return null;
+		}
+		return Math.max(contract.totalAmount - (contract.advanceAmount ?? 0), 0);
+	});
+
+	const signedCount = $derived(
+		contract
+			? Number(Boolean(contract.customerSigned)) + Number(Boolean(contract.expertSupplierSigned))
+			: 0
+	);
+
+	const currentUserSigned = $derived(
+		Boolean(
+			contract &&
+				isParticipant &&
+				(isCurrentUserCustomer ? contract.customerSigned : contract.expertSupplierSigned)
+		)
+	);
+
+	const currentUserSignatureTimestamp = $derived(
+		isCurrentUserCustomer
+			? contract?.customerSignatureTimestamp
+			: contract?.expertSupplierSignatureTimestamp
+	);
+
+	const canSign = $derived(
+		Boolean(
+			contract &&
+				isParticipant &&
+				(contract.status === 'draft' || contract.status === 'awaiting_signatures') &&
+				((isCurrentUserCustomer && !contract.customerSigned) ||
+					(isCurrentUserProvider && !contract.expertSupplierSigned))
+		)
+	);
+
+	const canComment = $derived(
+		Boolean(
+			contract &&
+				isParticipant &&
+				['draft', 'revision_requested', 'awaiting_signatures', 'signed', 'in_progress'].includes(
+					contract.status
+				)
+		)
+	);
+
+	const canRequestRevision = $derived(
+		Boolean(
+			contract &&
+				isParticipant &&
+				(contract.status === 'draft' || contract.status === 'awaiting_signatures')
+		)
+	);
+
+	const canEdit = $derived(
+		Boolean(contract && isCurrentUserCustomer && contract.status === 'revision_requested')
+	);
+
+	const pageTitle = $derived(
+		!id || notFound
+			? 'Contract not found · Gefifi'
+			: contract
+				? `${title} · Gefifi`
+				: 'Contract · Gefifi'
+	);
+
+	const invalidLinkMessage = $derived(
+		!id
+			? 'This link is missing a contract id.'
+			: 'This contract could not be found. It may have been removed, or the link may be wrong.'
+	);
+
+	// Comment and action state
+	let commentText = $state('');
+	let isPostingComment = $state(false);
+	let commentError = $state('');
+	let commentNotice = $state('');
+
+	let revisionOpen = $state(false);
+	let revisionReason = $state('');
+	let revisionError = $state('');
+	let isSubmittingRevision = $state(false);
+
+	let signOpen = $state(false);
+	let signatureNote = $state('');
+	let signError = $state('');
+	let signNotice = $state('');
+	let isSigning = $state(false);
+
+	// The (app) layout only renders children once the session is restored, so
+	// afterNavigate is safe for the first load. Changing tabs navigates too, but
+	// the id/user key stays the same and the contract is not refetched.
+	let loadedKey = '';
+	afterNavigate(() => {
+		const user = authState.user;
+		const token = authState.token;
+		const contractId = page.params.id ?? '';
+
+		if (!contractId) return;
+
+		if (!user || !token) {
+			loadedKey = '';
+			isLoading = false;
+			errorStatus = 401;
+			errorMessage = 'Sign in again to view this contract.';
+			return;
+		}
+
+		const key = `${user.id}:${contractId}`;
+		if (key === loadedKey) return;
+
+		loadedKey = key;
+		void loadContract(contractId);
+	});
+
+	function isTabKey(value: string): value is TabKey {
+		return (
+			value === 'agreement' || value === 'discussion' || value === 'signatures' || value === 'files'
+		);
+	}
+
+	function selectTab(value: string): void {
+		if (!isTabKey(value) || !id) return;
+
+		const url = new URL(page.url);
+		url.searchParams.set('tab', value);
+		void goto(resolve(`/contracts/${encodeURIComponent(id)}${url.search}${url.hash}`), {
+			replaceState: true,
+			noScroll: true,
+			keepFocus: true
+		});
+	}
+
+	function timeOf(value: string | undefined): number {
+		if (!value) return 0;
+		const time = new Date(value).getTime();
+		return Number.isNaN(time) ? 0 : time;
+	}
+
+	function firstLine(value: string, maxLength = 100): string {
+		const line = value.split(/\r?\n/)[0]?.trim() ?? '';
+		return line.length > maxLength ? `${line.slice(0, maxLength)}…` : line;
+	}
+
+	function displayName(
+		user: AuthUser | null,
+		role: 'customer' | 'provider',
+		fallbackId: string
+	): string {
+		if (!user) {
+			return role === 'customer'
+				? `Customer ${fallbackId.slice(0, 8)}`
+				: `Provider ${fallbackId.slice(0, 8)}`;
+		}
+
+		const fullName = user.profile?.fullName?.trim();
+		const companyName = user.profile?.companyName?.trim();
+		const emailName = user.email?.split('@')[0];
+		const phone = user.phoneNumber?.trim();
+
+		if (role === 'provider' && user.userType === 'supplier') {
+			return companyName || fullName || emailName || phone || `Supplier ${fallbackId.slice(0, 8)}`;
+		}
+
+		return (
+			fullName ||
+			companyName ||
+			emailName ||
+			phone ||
+			`${role === 'customer' ? 'Customer' : 'Provider'} ${fallbackId.slice(0, 8)}`
+		);
+	}
+
+	function initialsOf(name: string): string {
+		const parts = name.trim().split(/\s+/).filter(Boolean);
+		if (parts.length === 0) return 'C';
+		if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+		return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+	}
+
+	function contractStatusVariant(value: ContractStatus): BadgeVariant {
+		const variants: Record<ContractStatus, BadgeVariant> = {
+			draft: 'outline',
+			revision_requested: 'warning',
+			awaiting_signatures: 'warning',
+			signed: 'success',
+			in_progress: 'info',
+			completed: 'success',
+			disputed: 'destructive',
+			cancelled: 'outline',
+			terminated: 'destructive'
+		};
+		return variants[value] ?? 'outline';
+	}
+
+	function commentTypeVariant(type: ContractComment['type']): BadgeVariant {
+		if (type === 'revision_request') return 'warning';
+		if (type === 'signature_comment') return 'success';
+		return 'outline';
+	}
+
+	function commentTypeLabel(type: ContractComment['type']): string {
+		if (type === 'revision_request') return 'Revision request';
+		if (type === 'signature_comment') return 'Signature note';
+		return 'Comment';
+	}
+
+	function authorUser(authorId: string): AuthUser | null {
+		if (customer?.id === authorId) return customer;
+		if (provider?.id === authorId) return provider;
+		if (currentUser?.id === authorId) return currentUser;
+		return null;
+	}
+
+	function authorName(authorId: string): string {
+		const user = authorUser(authorId);
+		if (!user) return `User ${authorId.slice(0, 8)}`;
+		const role = contract && authorId === contract.customerId ? 'customer' : 'provider';
+		return displayName(user, role, authorId);
+	}
+
+	function errorText(error: unknown, fallback: string): string {
+		if (error instanceof ApiError) {
+			if (error.status === 401) return 'Your session has expired. Sign in again to continue.';
+			if (error.status === 403) return 'You do not have access to this contract.';
+			return error.data?.message || error.message || fallback;
+		}
+		if (error instanceof Error) return error.message;
+		return fallback;
+	}
+
+	function isNotFound(error: unknown): boolean {
+		return error instanceof ApiError && error.status === 404;
+	}
+
+	function isForbidden(error: unknown): boolean {
+		return error instanceof ApiError && error.status === 403;
+	}
+
+	async function loadProfile(userId: string): Promise<AuthUser | null> {
+		try {
+			return await apiClient.getUserById(userId);
+		} catch {
+			return null;
+		}
+	}
+
+	async function loadRequestTitle(data: Contract): Promise<string> {
+		try {
+			if (data.workRequestId) {
+				const request = (await apiClient.getWorkRequestById(data.workRequestId)) as {
+					title?: string;
+				};
+				return request.title?.trim() ?? '';
+			}
+
+			if (data.materialRequestId) {
+				const request = (await apiClient.getMaterialRequestById(data.materialRequestId)) as {
+					title?: string;
+				};
+				return request.title?.trim() ?? '';
+			}
+		} catch {
+			// Enrichment is best-effort; the contract itself still renders.
+		}
+
+		return '';
+	}
+
+	async function loadRelated(data: Contract, sequence: number): Promise<void> {
+		const [customerProfile, providerProfile, relatedTitle] = await Promise.all([
+			loadProfile(data.customerId),
+			loadProfile(data.expertSupplierId),
+			loadRequestTitle(data)
+		]);
+
+		if (sequence !== requestSequence) return;
+
+		customer = customerProfile;
+		provider = providerProfile;
+		requestTitle = relatedTitle;
+
+		setAgentContext({
+			surface: 'contract',
+			entityType: 'contract',
+			entityId: data.id,
+			title: relatedTitle || firstLine(data.agreementSummary || data.workDetails || 'Contract')
+		});
+	}
+
+	async function loadContract(contractId: string): Promise<void> {
+		const sequence = ++requestSequence;
+
 		isLoading = true;
+		notFound = false;
+		accessDenied = false;
 		errorMessage = '';
-		if (!token) {
-			errorMessage = 'Authentication token not available.';
-			isLoading = false;
-			return;
-		}
+		errorStatus = null;
+		contract = null;
+		customer = null;
+		provider = null;
+		requestTitle = '';
+		commentText = '';
+		commentError = '';
+		commentNotice = '';
+		signNotice = '';
+		signError = '';
+		revisionError = '';
+
 		try {
-			// First, fetch the contract itself
-			const response = await fetch(`${API_BASE_URL}/api/contracts/${id}`, {
-				headers: { Authorization: `Bearer ${token}` }
+			const data = await apiClient.getContractById(contractId);
+			if (sequence !== requestSequence) return;
+
+			contract = data;
+			isLoading = false;
+
+			setAgentContext({
+				surface: 'contract',
+				entityType: 'contract',
+				entityId: data.id,
+				title: firstLine(data.agreementSummary || data.workDetails || 'Contract')
 			});
-			if (!response.ok) {
-				const errorData = await response
-					.json()
-					.catch(() => ({ message: 'Failed to fetch contract details' }));
-				throw new Error(errorData.message);
-			}
-			const fetchedContract: ContractDetail = await response.json();
 
-			// Fetch related details - customer name, expert/supplier name, request title
-			try {
-				// Fetch Customer Profile
-				if (fetchedContract.customerId) {
-					const customerRes = await fetch(
-						`${API_BASE_URL}/api/users/${fetchedContract.customerId}`,
-						{ headers: { Authorization: `Bearer ${token}` } }
-					);
-					if (customerRes.ok) {
-						const customerData: AuthUser = await customerRes.json();
-						customerProfile = customerData;
-						fetchedContract.customerName =
-							customerData.profile?.fullName ||
-							customerData.email?.split('@')[0] ||
-							customerData.phoneNumber ||
-							`Customer ${fetchedContract.customerId.substring(0, 8)}`;
+			void loadRelated(data, sequence);
+		} catch (error: unknown) {
+			if (sequence !== requestSequence) return;
 
-						fetchedContract.customerAvatarUrl = customerData.profile?.avatarUrl;
-					} else {
-						console.warn(
-							`Failed to fetch customer profile ${fetchedContract.customerId}: ${customerRes.statusText}`
-						);
-						fetchedContract.customerName = `Customer ${fetchedContract.customerId.substring(0, 8)} (Details N/A)`;
-						fetchedContract.customerAvatarUrl = '/images/default-avatar.png';
-					}
-				}
-
-				// Fetch Expert/Supplier Profile
-				if (fetchedContract.expertSupplierId) {
-					const providerRes = await fetch(
-						`${API_BASE_URL}/api/users/${fetchedContract.expertSupplierId}`,
-						{ headers: { Authorization: `Bearer ${token}` } }
-					);
-					if (providerRes.ok) {
-						const providerData: AuthUser = await providerRes.json();
-						expertSupplierProfile = providerData;
-
-						if (providerData.userType === 'supplier' && providerData.profile?.companyName) {
-							fetchedContract.expertSupplierName = providerData.profile.companyName;
-							fetchedContract.expertSupplierAvatarUrl = providerData.profile.avatarUrl;
-						} else if (providerData.profile?.fullName) {
-							fetchedContract.expertSupplierName = providerData.profile.fullName;
-							fetchedContract.expertSupplierAvatarUrl = providerData.profile.avatarUrl;
-						} else {
-							fetchedContract.expertSupplierName =
-								providerData.email?.split('@')[0] ||
-								providerData.phoneNumber ||
-								`${providerData.userType.charAt(0).toUpperCase() + providerData.userType.slice(1)} ${fetchedContract.expertSupplierId.substring(0, 8)}`;
-							fetchedContract.expertSupplierAvatarUrl = '/images/default-avatar.png';
-						}
-					} else {
-						console.warn(
-							`Failed to fetch provider profile ${fetchedContract.expertSupplierId}: ${providerRes.statusText}`
-						);
-						fetchedContract.expertSupplierName = `Provider ${fetchedContract.expertSupplierId.substring(0, 8)} (Details N/A)`;
-					}
-				}
-
-				// Fetch Request Title (Work Request or Material Request)
-				if (fetchedContract.workRequestId) {
-					const wrRes = await fetch(
-						`${API_BASE_URL}/api/work-requests/${fetchedContract.workRequestId}`,
-						{ headers: { Authorization: `Bearer ${token}` } }
-					);
-					if (wrRes.ok) {
-						const wrData: RequestInfo = await wrRes.json();
-						fetchedContract.requestTitle =
-							wrData.title || `Work Request ${fetchedContract.workRequestId.substring(0, 8)}`;
-					} else {
-						console.warn(
-							`Failed to fetch work request ${fetchedContract.workRequestId}: ${wrRes.statusText}`
-						);
-						fetchedContract.requestTitle = `Work Request ${fetchedContract.workRequestId.substring(0, 8)} (Title N/A)`;
-					}
-				} else if (fetchedContract.materialRequestId) {
-					const mrRes = await fetch(
-						`${API_BASE_URL}/api/material-requests/${fetchedContract.materialRequestId}`,
-						{ headers: { Authorization: `Bearer ${token}` } }
-					);
-					if (mrRes.ok) {
-						const mrData: RequestInfo = await mrRes.json();
-						fetchedContract.requestTitle =
-							mrData.title ||
-							`Material Request ${fetchedContract.materialRequestId.substring(0, 8)}`;
-					} else {
-						console.warn(
-							`Failed to fetch material request ${fetchedContract.materialRequestId}: ${mrRes.statusText}`
-						);
-						fetchedContract.requestTitle = `Material Request ${fetchedContract.materialRequestId.substring(0, 8)} (Title N/A)`;
-					}
-				} else {
-					fetchedContract.requestTitle = 'N/A (No associated request)';
-				}
-			} catch (detailError: any) {
-				console.error('Error fetching related contract details:', detailError);
-				// Set fallback names if related details fetching fails
-				if (!fetchedContract.customerName)
-					fetchedContract.customerName = `Customer ${fetchedContract.customerId.substring(0, 8)} (Details Error)`;
-				if (!fetchedContract.customerAvatarUrl)
-					fetchedContract.customerAvatarUrl = '/images/default-avatar.png';
-				if (!fetchedContract.expertSupplierName)
-					fetchedContract.expertSupplierName = `Provider ${fetchedContract.expertSupplierId.substring(0, 8)} (Details Error)`;
-				if (!fetchedContract.expertSupplierAvatarUrl)
-					fetchedContract.expertSupplierAvatarUrl = '/images/default-avatar.png';
-				if (!fetchedContract.requestTitle) {
-					const requestId = fetchedContract.workRequestId || fetchedContract.materialRequestId;
-					const requestType = fetchedContract.workRequestId ? 'Work Request' : 'Material Request';
-					fetchedContract.requestTitle = requestId
-						? `${requestType} ${requestId.substring(0, 8)} (Title Error)`
-						: 'N/A (Error fetching request)';
-				}
-			}
-
-			contract = fetchedContract;
-
-			// After successfully fetching contract, find the chat ID
-			if (contract) {
-				await findChatId(contract.customerId, contract.expertSupplierId);
-			}
-		} catch (err) {
-			console.error('Fetch contract detail error:', err);
-			errorMessage = err instanceof Error ? err.message : 'Failed to fetch contract details';
-		} finally {
-			isLoading = false;
-		}
-	}
-
-	async function findChatId(party1: string, party2: string) {
-		if (!token) return;
-		try {
-			const chats = await apiClient.getUserChats();
-
-			// Find the chat that includes both the customer and the expert/supplier.
-			// This is more reliable than checking for a request ID, which is removed
-			// from the chat after a contract is created.
-			const relevantChat = chats.find(
-				(chat: Chat) =>
-					chat.participants.length === 2 &&
-					chat.participants.includes(party1) &&
-					chat.participants.includes(party2)
-			);
-			if (relevantChat) {
-				chatId = relevantChat.id;
+			if (isNotFound(error)) {
+				notFound = true;
+			} else if (isForbidden(error)) {
+				accessDenied = true;
 			} else {
-				console.warn('Could not find a chat between the contract parties.');
+				if (error instanceof ApiError) errorStatus = error.status;
+				errorMessage = errorText(error, 'Could not load this contract.');
 			}
-		} catch (error) {
-			console.error('Failed to find chat ID:', error);
+		} finally {
+			if (sequence === requestSequence) isLoading = false;
 		}
 	}
 
-	function openSignatureModal() {
-		if (!contract || !currentUser || !token) return;
-		if (
-			(currentUser.id === contract.customerId && contract.customerSigned) ||
-			(currentUser.id === contract.expertSupplierId && contract.expertSupplierSigned)
-		) {
-			signMessage = 'You have already signed this contract.';
-			return;
+	// The signing route returns the contract before it appends a signature
+	// comment, so refresh once after a successful signature.
+	async function refreshContract(contractId: string): Promise<void> {
+		try {
+			const latest = await apiClient.getContractById(contractId);
+			if (contract?.id === contractId) contract = latest;
+		} catch {
+			// The signature already succeeded; keep the local contract.
 		}
-
-		showSignatureModal = true;
-		signatureComment = '';
-		signatureFiles = [];
-		isSignatureCommentValid = false;
 	}
 
-	function closeSignatureModal() {
-		showSignatureModal = false;
-		signMessage = '';
-	}
+	async function submitComment(): Promise<void> {
+		if (!contract || !commentText.trim() || isPostingComment) return;
 
-	function openRevisionModal() {
-		if (!contract || !currentUser || !token) return;
+		isPostingComment = true;
+		commentError = '';
+		commentNotice = '';
 
-		// Check if user is a contract participant
-		if (currentUser.id !== contract.customerId && currentUser.id !== contract.expertSupplierId) {
-			return;
+		try {
+			const result = await apiClient.addContractComment(contract.id, {
+				comment: commentText.trim(),
+				type: 'general'
+			});
+			contract = result.contract;
+			commentText = '';
+			commentNotice = 'Comment posted.';
+		} catch (error: unknown) {
+			commentError = errorText(error, 'Could not post the comment.');
+		} finally {
+			isPostingComment = false;
 		}
-
-		// Check if contract is in a state where revision can be requested
-		// Currently both parties can request revisions, but this may change in the future
-		if (!['draft', 'awaiting_signatures', 'signed'].includes(contract.status)) {
-			return;
-		}
-
-		showRevisionModal = true;
-		revisionComment = '';
-		revisionFiles = [];
-		isRevisionCommentValid = false;
 	}
 
-	function closeRevisionModal() {
-		showRevisionModal = false;
+	function openRevisionDialog(): void {
+		if (!canRequestRevision) return;
+		revisionReason = '';
+		revisionError = '';
+		revisionOpen = true;
 	}
 
-	async function handleRevisionRequest() {
-		if (!contract || !currentUser || !token) return;
+	async function submitRevision(): Promise<void> {
+		if (!contract || !revisionReason.trim() || isSubmittingRevision) return;
 
 		isSubmittingRevision = true;
+		revisionError = '';
 
 		try {
-			// Prepare the request body
-			const requestBody: JsonObject = {
-				comment: revisionComment.trim(),
+			const result = await apiClient.addContractComment(contract.id, {
+				comment: revisionReason.trim(),
 				type: 'revision_request'
-			};
-
-			// If there are revision files, we need to use FormData
-			if (revisionFiles.length > 0) {
-				const formData = new FormData();
-				formData.append('comment', revisionComment.trim());
-				formData.append('type', 'revision_request');
-
-				revisionFiles.forEach((file: File) => {
-					formData.append('files', file);
-				});
-
-				const response = await fetch(`${API_BASE_URL}/api/contracts/${contract.id}/comments`, {
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${token}`
-					},
-					body: formData
-				});
-
-				const result = await response.json();
-				if (!response.ok) {
-					throw new Error(result.message || 'Failed to submit revision request.');
-				}
-
-				// Update the contract with the new comment and status
-				contract = {
-					...contract,
-					...result.contract,
-					// Keep fetched names if result doesn't include them
-					customerName: contract?.customerName,
-					expertSupplierName: contract?.expertSupplierName,
-					requestTitle: contract?.requestTitle
-				};
-
-				closeRevisionModal();
-			} else {
-				// No files, use JSON request
-				const response = await fetch(`${API_BASE_URL}/api/contracts/${contract.id}/comments`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${token}`
-					},
-					body: JSON.stringify(requestBody)
-				});
-
-				const result = await response.json();
-				if (!response.ok) {
-					throw new Error(result.message || 'Failed to submit revision request.');
-				}
-
-				// Update the contract with the new comment and status
-				contract = {
-					...contract,
-					...result.contract,
-					// Keep fetched names if result doesn't include them
-					customerName: contract?.customerName,
-					expertSupplierName: contract?.expertSupplierName,
-					requestTitle: contract?.requestTitle
-				};
-
-				closeRevisionModal();
-			}
+			});
+			contract = result.contract;
+			revisionOpen = false;
+			revisionReason = '';
+			commentNotice = 'Revision requested. The contract is paused until the customer updates it.';
 		} catch (error: unknown) {
-			console.error('Error submitting revision request:', error);
-			// You could add a toast notification here
+			revisionError = errorText(error, 'Could not send the revision request.');
 		} finally {
 			isSubmittingRevision = false;
 		}
 	}
 
-	async function handleSignContract() {
-		if (!contract || !currentUser || !token) return;
+	function openSignDialog(): void {
+		if (!canSign) return;
+		signatureNote = '';
+		signError = '';
+		signOpen = true;
+	}
+
+	async function submitSignature(): Promise<void> {
+		if (!contract || !canSign || isSigning) return;
 
 		isSigning = true;
-		signMessage = '';
+		signError = '';
 
 		try {
-			// Prepare the request body
-			const requestBody: JsonObject = {};
-
-			// If there's a signature comment, add it to the request
-			if (signatureComment.trim()) {
-				requestBody.signatureComment = signatureComment.trim();
-			}
-
-			// If there are signature files, we need to use FormData
-			if (signatureFiles.length > 0) {
-				const formData = new FormData();
-				if (signatureComment.trim()) {
-					formData.append('signatureComment', signatureComment.trim());
-				}
-
-				signatureFiles.forEach((file: File) => {
-					formData.append('signatureFiles', file);
-				});
-
-				const response = await fetch(`${API_BASE_URL}/api/contracts/${contract.id}/sign`, {
-					method: 'PUT',
-					headers: {
-						Authorization: `Bearer ${token}`
-					},
-					body: formData
-				});
-
-				const result = await response.json();
-				if (!response.ok) {
-					throw new Error(result.message || 'Failed to sign contract.');
-				}
-
-				signMessage = result.message || 'Contract signed successfully!';
-				closeSignatureModal();
-
-				// Refresh contract details to show new status and signatures
-				if (result.id) {
-					contract = {
-						...contract,
-						...result,
-						// Keep fetched names if result doesn't include them
-						customerName: contract?.customerName,
-						expertSupplierName: contract?.expertSupplierName,
-						requestTitle: contract?.requestTitle
-					};
-				} else {
-					fetchContractDetails(contract.id);
-				}
-			} else {
-				// No files, use JSON request
-				const response = await fetch(`${API_BASE_URL}/api/contracts/${contract.id}/sign`, {
-					method: 'PUT',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${token}`
-					},
-					body: Object.keys(requestBody).length > 0 ? JSON.stringify(requestBody) : undefined
-				});
-
-				const result = await response.json();
-				if (!response.ok) {
-					throw new Error(result.message || 'Failed to sign contract.');
-				}
-
-				signMessage = result.message || 'Contract signed successfully!';
-				closeSignatureModal();
-
-				// Refresh contract details to show new status and signatures
-				if (result.id) {
-					contract = {
-						...contract,
-						...result,
-						// Keep fetched names if result doesn't include them
-						customerName: contract?.customerName,
-						expertSupplierName: contract?.expertSupplierName,
-						requestTitle: contract?.requestTitle
-					};
-				} else {
-					fetchContractDetails(contract.id);
-				}
-			}
+			const updated = await apiClient.signContract(contract.id, {
+				signatureComment: signatureNote.trim() || undefined
+			});
+			contract = updated;
+			signOpen = false;
+			signatureNote = '';
+			signNotice = 'Your signature was recorded on the contract.';
+			void refreshContract(contract.id);
 		} catch (error: unknown) {
-			console.error('Error signing contract:', error);
-			signMessage = `Error: ${error instanceof Error ? error.message : 'Failed to sign contract'}`;
+			signError = errorText(error, 'Could not sign the contract.');
 		} finally {
 			isSigning = false;
 		}
 	}
 
-	async function handleAddComment(detail: { comment: string; type: string; files: File[] }) {
-		if (!contract || !currentUser || !token) return;
-
-		const { comment, type, files } = detail;
-
-		try {
-			const response = await fetch(`${API_BASE_URL}/api/contracts/${contract.id}/comments`, {
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${token}`
-				},
-				body: (() => {
-					const formData = new FormData();
-					formData.append('comment', comment);
-					formData.append('type', type);
-
-					if (files && files.length > 0) {
-						files.forEach((file: File) => {
-							formData.append('files', file);
-						});
-					}
-
-					return formData;
-				})()
-			});
-
-			const result = await response.json();
-			if (!response.ok) {
-				throw new Error(result.message || 'Failed to add comment.');
-			}
-
-			// Update the contract with the new comment
-			contract = {
-				...contract,
-				...result.contract,
-				// Keep fetched names if result doesn't include them
-				customerName: contract?.customerName,
-				expertSupplierName: contract?.expertSupplierName,
-				requestTitle: contract?.requestTitle
-			};
-		} catch (error: unknown) {
-			console.error('Error adding comment:', error);
-			// You could add a toast notification here
-		}
+	function retry(): void {
+		if (!id) return;
+		void loadContract(id);
 	}
 
-	$effect(() => {
-		if (page.params.id) {
-			contractIdFromUrl = page.params.id;
-			fetchContractDetails(contractIdFromUrl!);
-		}
-	});
-
-	onMount(() => {
-		contractIdFromUrl = page.params.id;
-		let unsubscribe: Unsubscriber;
-		if (contractIdFromUrl) {
-			unsubscribe = authStore.subscribe((auth) => {
-				if (auth.token && auth.user && !auth.isLoading) {
-					token = auth.token;
-					currentUser = auth.user;
-					fetchContractDetails(contractIdFromUrl!);
-				} else if (!auth.isLoading && (!auth.token || !auth.user)) {
-					errorMessage = 'User not authenticated. Cannot load details.';
-					isLoading = false;
-				}
-			});
-		} else {
-			errorMessage = 'Contract ID not found in URL.';
-			isLoading = false;
-		}
-
-		return () => {
-			if (unsubscribe) {
-				unsubscribe();
-			}
-		};
-	});
-
-	function getStatusClass(status: string | undefined, type: 'badge' | 'text' = 'badge') {
-		if (!status) return type === 'badge' ? 'bg-slate-700 text-slate-400' : 'text-slate-400';
-		const baseClasses: Record<string, { badge: string; text: string }> = {
-			draft: {
-				badge: 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300',
-				text: 'text-yellow-300'
-			},
-			awaiting_signatures: {
-				badge: 'bg-sky-500/20 border-sky-500/50 text-sky-300',
-				text: 'text-sky-300'
-			},
-			signed: {
-				badge: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300',
-				text: 'text-emerald-300'
-			},
-			in_progress: {
-				badge: 'bg-blue-500/20 border-blue-500/50 text-blue-300',
-				text: 'text-blue-300'
-			},
-			completed: {
-				badge: 'bg-green-600/30 border-green-600/60 text-green-300',
-				text: 'text-green-300'
-			},
-			disputed: { badge: 'bg-red-500/20 border-red-500/50 text-red-300', text: 'text-red-300' },
-			cancelled: {
-				badge: 'bg-slate-600/30 border-slate-500/50 text-slate-400',
-				text: 'text-slate-400'
-			},
-			terminated: {
-				badge: 'bg-orange-600/30 border-orange-500/50 text-orange-300',
-				text: 'text-orange-300'
-			},
-			default: { badge: 'bg-gray-500/20 border-gray-500/50 text-gray-300', text: 'text-gray-300' }
-		};
-		return (baseClasses[status] || baseClasses.default)[type];
+	function askGefifi(): void {
+		openAgent({
+			surface: 'contract',
+			entityType: 'contract',
+			entityId: id,
+			title
+		});
 	}
-
-	function formatOptionalDate(timestamp?: string) {
-		if (!timestamp) return 'Not signed';
-		return new Date(timestamp).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-	}
-
-	function formatCurrency(amount?: number) {
-		if (!amount && amount !== 0) return 'Not specified';
-		return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount);
-	}
-
-	function formatDate(dateStr?: string) {
-		if (!dateStr) return 'Not specified';
-		return new Date(dateStr).toLocaleDateString('en-GB', { dateStyle: 'medium' });
-	}
-
-	let canCurrentUserSign = $derived(
-		contract &&
-			currentUser &&
-			(contract.status === 'draft' || contract.status === 'awaiting_signatures') &&
-			((currentUser.id === contract.customerId && !contract.customerSigned) ||
-				(currentUser.id === contract.expertSupplierId && !contract.expertSupplierSigned))
-	);
-
-	// Check if user can request revision
-	let canRequestRevision = $derived(
-		contract &&
-			currentUser &&
-			// Currently both parties can request revisions, but this may change in the future
-			(currentUser.id === contract.customerId || currentUser.id === contract.expertSupplierId) &&
-			['draft', 'awaiting_signatures'].includes(contract.status) &&
-			contract.status !== 'revision_requested'
-	);
-
-	// Check if user can edit contract (contract creator - currently customer)
-	let canEditContract = $derived(
-		contract &&
-			currentUser &&
-			contract.status === 'revision_requested' &&
-			// Currently only customer can edit, but this may change in the future
-			currentUser.id === contract.customerId
-	);
-
-	// The linked request is the reliable source of truth for contract type.
-	// Some older records contain a stale material_contract value.
-	let isExpertContract = $derived(!!contract?.workRequestId);
-	let contractTypeLabel = $derived(
-		isExpertContract ? 'Expert Contract' : 'Material Contract'
-	);
-	let relatedRequestUrl = $derived(
-		contract?.workRequestId
-			? `/work-requests/${contract.workRequestId}`
-			: contract?.materialRequestId
-				? `/material-requests/${contract.materialRequestId}`
-				: null
-	);
-
-	// Signature comment validation
-	$effect(() => {
-		// Remove leading spaces
-		if (signatureComment && signatureComment !== signatureComment.trimStart()) {
-			signatureComment = signatureComment.trimStart();
-		}
-
-		// Validate signature comment length (minimum 1 character for emojis)
-		const trimmedComment = signatureComment.trim();
-		if (trimmedComment.length === 0) {
-			isSignatureCommentValid = false;
-		} else {
-			isSignatureCommentValid = true;
-		}
-	});
-
-	// Revision comment validation
-	$effect(() => {
-		// Remove leading spaces
-		if (revisionComment && revisionComment !== revisionComment.trimStart()) {
-			revisionComment = revisionComment.trimStart();
-		}
-
-		// Validate revision comment length (minimum 1 character for emojis)
-		const trimmedRevisionComment = revisionComment.trim();
-		if (trimmedRevisionComment.length === 0) {
-			isRevisionCommentValid = false;
-		} else {
-			isRevisionCommentValid = true;
-		}
-	});
 </script>
 
 <svelte:head>
-	<title>{contract ? `Contract: ${contract.requestTitle}` : 'Contract Details'} - GEFIFI</title>
+	<title>{pageTitle}</title>
 </svelte:head>
 
-<div class="print-area mx-auto max-w-6xl space-y-6 pb-12">
-	{#if isLoading}
-		<div class="flex h-96 items-center justify-center">
-			<div class="flex items-center space-x-3">
-				<svg
-					class="h-8 w-8 animate-spin text-emerald-500"
-					xmlns="http://www.w3.org/2000/svg"
-					fill="none"
-					viewBox="0 0 24 24"
-				>
-					<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"
-					></circle>
-					<path
-						class="opacity-75"
-						fill="currentColor"
-						d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-					></path>
-				</svg>
-				<p class="text-xl text-slate-300">Loading Contract Details...</p>
+{#snippet backToContracts()}
+	<Button variant="link" size="xs" class="body-sm px-0">
+		{#snippet asChild(props)}
+			<a {...props()} href={resolve('/contracts')}>
+				<ArrowLeftIcon aria-hidden="true" />
+				Contracts
+			</a>
+		{/snippet}
+	</Button>
+{/snippet}
+
+{#snippet retryAlert(titleText: string, message: string, onRetry: () => void)}
+	<Alert status="error">
+		<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+		<AlertContent>
+			<AlertTitle>{titleText}</AlertTitle>
+			<AlertDescription>{message}</AlertDescription>
+		</AlertContent>
+		<AlertActions>
+			<Button size="sm" onclick={onRetry}>Retry</Button>
+			{#if errorStatus === 401}
+				<Button size="sm" variant="link">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/auth/login')}>Sign in</a>
+					{/snippet}
+				</Button>
+			{/if}
+		</AlertActions>
+	</Alert>
+{/snippet}
+
+{#snippet loadingSkeleton()}
+	<div class="space-y-6" aria-busy="true">
+		<div class="space-y-3">
+			<div class="flex gap-2">
+				<Skeleton class="h-6 w-28" />
+				<Skeleton class="h-6 w-24" />
+			</div>
+			<Skeleton class="h-8 w-2/3 max-w-2xl" />
+			<div class="flex flex-wrap gap-4">
+				<Skeleton class="h-4 w-40 max-w-full" />
+				<Skeleton class="h-4 w-32" />
+				<Skeleton class="h-4 w-28" />
 			</div>
 		</div>
+		<div class="border-hairline flex gap-4 border-b pb-2">
+			{#each ['Agreement', 'Discussion', 'Signatures', 'Files'] as tab (tab)}
+				<Skeleton class="h-6 w-20" />
+			{/each}
+		</div>
+		<div class="grid gap-6 lg:grid-cols-3">
+			<div class="space-y-3 lg:col-span-2">
+				<Skeleton class="h-4 w-24" />
+				<Skeleton class="h-20 w-full" />
+				<Skeleton class="h-4 w-32" />
+				<Skeleton class="h-40 w-full" />
+			</div>
+			<Skeleton class="h-64 w-full rounded-lg" />
+		</div>
+	</div>
+{/snippet}
+
+<div class="space-y-6">
+	{#if id}
+		{@render backToContracts()}
+	{/if}
+
+	{#if !id}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<WarningCircleIcon size={28} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<p class="eyebrow-mono">Not found</p>
+				<EmptyTitle class="display-sm">Contract not found</EmptyTitle>
+				<EmptyDescription class="body-sm">{invalidLinkMessage}</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/contracts')}>Back to contracts</a>
+					{/snippet}
+				</Button>
+			</EmptyActions>
+		</Empty>
+	{:else if notFound}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<WarningCircleIcon size={28} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<p class="eyebrow-mono">Not found</p>
+				<EmptyTitle class="display-sm">Contract not found</EmptyTitle>
+				<EmptyDescription class="body-sm">{invalidLinkMessage}</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/contracts')}>Back to contracts</a>
+					{/snippet}
+				</Button>
+				<Button size="sm" variant="outline" class="btn-secondary" onclick={retry}>Retry</Button>
+			</EmptyActions>
+		</Empty>
+	{:else if accessDenied}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<WarningCircleIcon size={28} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<p class="eyebrow-mono">Restricted</p>
+				<EmptyTitle class="display-sm">You cannot view this contract</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					This contract belongs to other parties. Open it from your own Contracts list.
+				</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/contracts')}>Back to contracts</a>
+					{/snippet}
+				</Button>
+			</EmptyActions>
+		</Empty>
+	{:else if isLoading}
+		{@render loadingSkeleton()}
 	{:else if errorMessage}
-		<div
-			class="rounded-2xl border border-red-500/30 bg-red-500/10 p-8 text-center shadow-xl backdrop-blur-sm"
-		>
-			<div
-				class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-red-500/20"
-			>
-				<svg class="h-8 w-8 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.5 0L4.232 15.5c-.77.833.192 2.5 1.732 2.5z"
-					/>
-				</svg>
-			</div>
-			<h2 class="mb-3 text-2xl font-bold text-red-300">Unable to Load Contract</h2>
-			<p class="mb-6 text-red-200/80">{errorMessage}</p>
-			<button
-				onclick={() => goto('/contracts')}
-				class="rounded-xl bg-slate-600 px-6 py-3 font-semibold text-white transition-colors hover:bg-slate-500"
-			>
-				← Back to Contracts
-			</button>
-		</div>
+		{@render retryAlert('Could not load this contract', errorMessage, retry)}
 	{:else if contract}
-		<!-- Header Section -->
-		<header
-			class="rounded-2xl border border-slate-600/30 bg-gradient-to-r from-slate-800/60 to-slate-700/60 p-6 shadow-2xl backdrop-blur-sm lg:p-8"
-		>
+		{@const contractId = contract.id}
+		<header class="space-y-4">
 			<div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-				<div class="space-y-3">
-					<div class="flex items-center gap-3">
-						<span class="rounded-xl bg-emerald-500/20 p-2">
-							<svg
-								class="h-6 w-6 text-emerald-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-								/>
-							</svg>
-						</span>
-						<div>
-							<h1 class="text-2xl font-bold text-emerald-400 lg:text-3xl">{contractTypeLabel}</h1>
-							<p class="text-slate-400">Contract ID: {contract.id.substring(0, 12)}...</p>
-						</div>
+				<div class="min-w-0 space-y-2">
+					<div class="flex flex-wrap items-center gap-2">
+						<Badge variant={contract.workRequestId ? 'outline' : 'secondary'}>{typeLabel}</Badge>
+						<Badge variant={contractStatusVariant(contract.status)}>
+							{formatStatus(contract.status)}
+						</Badge>
 					</div>
-					<div class="flex flex-wrap items-center gap-3">
-						<span
-							class="rounded-full border px-4 py-2 text-sm font-semibold {getStatusClass(
-								contract.status,
-								'badge'
-							)}"
-						>
-							{contract.status.replace(/_/g, ' ').toUpperCase()}
+
+					<h1 class="display-md text-ink min-w-0 break-words">{title}</h1>
+
+					<div class="body-sm text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1">
+						<span class="inline-flex min-w-0 items-center gap-2">
+							<Avatar size="xs">
+								<AvatarFallback>{otherPartyInitials}</AvatarFallback>
+							</Avatar>
+							<span class="truncate">{otherPartyName}</span>
 						</span>
-						<div class="flex flex-wrap items-center gap-2 print:hidden">
-							{#if relatedRequestUrl}
-								<a
-									href={relatedRequestUrl}
-									class="flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/20 px-4 py-2 text-sm font-medium text-amber-300 transition-colors hover:bg-amber-500/30"
-								>
-									<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-										/>
-									</svg>
-									View Related Request
-								</a>
-							{/if}
-							<!-- Chat with Other Party -->
-							{#if currentUser && contract && chatId}
-								<a
-									href="/chat/{chatId}"
-									class="flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/20 px-4 py-2 text-sm font-medium text-sky-300 transition-colors hover:bg-sky-500/30"
-								>
-									<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"
-										/>
-									</svg>
-									Continue Chat
-								</a>
-							{/if}
-							<button
-								onclick={() => window.print()}
-								class="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/20 px-4 py-2 text-sm font-medium text-emerald-300 transition-colors hover:bg-emerald-500/30"
-							>
-								<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z"
-									/>
-								</svg>
-								Print / Save PDF
-							</button>
-						</div>
+						<span class="inline-flex items-center gap-1.5">
+							<CurrencyInrIcon size={14} aria-hidden="true" />
+							<span class="data-value">{formatMoney(contract.totalAmount)}</span>
+						</span>
+						<span class="inline-flex items-center gap-1.5">
+							<CalendarBlankIcon size={14} aria-hidden="true" />
+							Contract date {formatDate(contract.contractDate)}
+						</span>
+						<span
+							class="inline-flex items-center gap-1.5"
+							title={formatDateTime(contract.updatedAt)}
+						>
+							<ClockIcon size={14} aria-hidden="true" />
+							Updated {formatRelativeTime(contract.updatedAt)}
+						</span>
 					</div>
 				</div>
-				<div class="text-right">
-					<p class="text-sm text-slate-400">Contract Date</p>
-					<p class="text-lg font-semibold text-slate-200">
-						{formatDate(contract.contractDate)}
-					</p>
+
+				<div class="flex shrink-0 flex-wrap gap-2">
+					{#if requestHref}
+						<Button variant="outline" class="btn-secondary">
+							{#snippet asChild(props)}
+								<a {...props()} href={resolve(requestHref as '/requests')}>
+									<ArrowRightIcon aria-hidden="true" />
+									Source request
+								</a>
+							{/snippet}
+						</Button>
+					{/if}
+					{#if canEdit}
+						<Button variant="outline" class="btn-secondary">
+							{#snippet asChild(props)}
+								<a {...props()} href={resolve('/(app)/contracts/[id]/edit', { id: contractId })}>
+									<PencilSimpleIcon aria-hidden="true" />
+									Edit contract
+								</a>
+							{/snippet}
+						</Button>
+					{/if}
+					<Button variant="outline" class="btn-secondary" onclick={askGefifi}>
+						<SparkleIcon aria-hidden="true" />
+						Ask Gefifi
+					</Button>
 				</div>
 			</div>
 		</header>
 
-		<!-- Main Content Grid -->
-		<div class="grid gap-6 lg:grid-cols-3">
-			<!-- Left Column: Main Details -->
-			<div class="space-y-6 lg:col-span-2">
-				<!-- Agreement Summary -->
-				<section
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-sky-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-sky-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-								/>
-							</svg>
-						</div>
-						<h2 class="text-xl font-bold text-sky-300">Project Overview</h2>
-					</div>
-					<div class="space-y-4">
-						<div>
-							<h3 class="mb-2 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-								Related Request
-							</h3>
-							<p class="text-lg font-medium text-slate-200">{contract.requestTitle}</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-								Agreement Summary
-							</h3>
-							<p class="leading-relaxed whitespace-pre-wrap text-slate-300">
-								{contract.agreementSummary || 'No summary provided.'}
+		<Tabs
+			value={activeTab}
+			onValueChange={(details) => selectTab(details.value)}
+			size="sm"
+			variant="line"
+			aria-label="Contract sections"
+		>
+			<TabsList class="w-full overflow-x-auto">
+				<TabsIndicator />
+				<TabsTrigger value="agreement">Agreement</TabsTrigger>
+				<TabsTrigger value="discussion">
+					Discussion
+					{#if comments.length > 0}
+						<Badge size="sm" variant="secondary">{comments.length}</Badge>
+					{/if}
+				</TabsTrigger>
+				<TabsTrigger value="signatures">
+					Signatures
+					{#if signedCount > 0}
+						<Badge size="sm" variant="secondary">{signedCount}/2</Badge>
+					{/if}
+				</TabsTrigger>
+				<TabsTrigger value="files">
+					Files
+					{#if attachments.length > 0}
+						<Badge size="sm" variant="secondary">{attachments.length}</Badge>
+					{/if}
+				</TabsTrigger>
+			</TabsList>
+
+			<TabsContent value="agreement" class="pt-4">
+				<div class="grid gap-6 lg:grid-cols-3">
+					<div class="space-y-6 lg:col-span-2">
+						<section aria-labelledby="contract-summary">
+							<h2 id="contract-summary" class="eyebrow-mono">Agreement summary</h2>
+							<p class="body-md text-ink mt-2 break-words whitespace-pre-line">
+								{contract.agreementSummary?.trim() || 'No summary was recorded for this contract.'}
 							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-								Detailed Scope
-							</h3>
-							<p class="leading-relaxed whitespace-pre-wrap text-slate-300">
-								{contract.workDetails || 'No details provided.'}
+						</section>
+
+						<section aria-labelledby="contract-scope">
+							<h2 id="contract-scope" class="eyebrow-mono">
+								{contract.workRequestId ? 'Scope of work' : 'Materials and supply'}
+							</h2>
+							<p class="body-md text-ink mt-2 break-words whitespace-pre-line">
+								{contract.workDetails?.trim() || 'No detailed scope was recorded.'}
 							</p>
-						</div>
-					</div>
-				</section>
+						</section>
 
-				<!-- Financial & Timeline Section -->
-				<div class="grid gap-6 md:grid-cols-2">
-					<!-- Financial Terms -->
-					<section
-						class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="mb-4 flex items-center gap-3">
-							<div class="rounded-lg bg-green-500/20 p-2">
-								<svg
-									class="h-5 w-5 text-green-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1"
-									/>
-								</svg>
-							</div>
-							<h2 class="text-lg font-bold text-green-300">Financial Terms</h2>
-						</div>
-						<div class="space-y-3">
-							<div class="flex items-center justify-between border-b border-slate-600/50 py-2">
-								<span class="text-slate-400">Total Amount</span>
-								<span class="font-semibold text-slate-200"
-									>{formatCurrency(contract.totalAmount)}</span
-								>
-							</div>
-							<div class="flex items-center justify-between border-b border-slate-600/50 py-2">
-								<span class="text-slate-400">Advance Amount</span>
-								<span class="font-semibold text-slate-200"
-									>{formatCurrency(contract.advanceAmount)}</span
-								>
-							</div>
-							{#if contract.paymentTerms}
-								<div class="pt-2">
-									<p class="mb-1 text-sm text-slate-400">Payment Terms</p>
-									<p class="text-slate-300">{contract.paymentTerms}</p>
-								</div>
-							{/if}
-						</div>
-					</section>
-
-					<!-- Timeline -->
-					<section
-						class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="mb-4 flex items-center gap-3">
-							<div class="rounded-lg bg-blue-500/20 p-2">
-								<svg
-									class="h-5 w-5 text-blue-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-									/>
-								</svg>
-							</div>
-							<h2 class="text-lg font-bold text-blue-300">Timeline</h2>
-						</div>
-						<div class="space-y-3">
-							<div class="flex items-center justify-between border-b border-slate-600/50 py-2">
-								<span class="text-slate-400">Start Date</span>
-								<span class="font-semibold text-slate-200">{formatDate(contract.startDate)}</span>
-							</div>
-							<div class="flex items-center justify-between border-b border-slate-600/50 py-2">
-								<span class="text-slate-400">Expected Completion</span>
-								<span class="font-semibold text-slate-200"
-									>{formatDate(contract.expectedCompletionDate)}</span
-								>
-							</div>
-							{#if contract.actualCompletionDate}
-								<div class="flex items-center justify-between border-b border-slate-600/50 py-2">
-									<span class="text-slate-400">Actual Completion</span>
-									<span class="font-semibold text-green-300"
-										>{formatDate(contract.actualCompletionDate)}</span
-									>
-								</div>
-							{/if}
-						</div>
-					</section>
-				</div>
-
-				<!-- Legal & Compliance -->
-				{#if contract.termsAndConditions || contract.warrantyPeriod || contract.cancellationPolicy}
-					<section
-						class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="mb-4 flex items-center gap-3">
-							<div class="rounded-lg bg-purple-500/20 p-2">
-								<svg
-									class="h-5 w-5 text-purple-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-									/>
-								</svg>
-							</div>
-							<h2 class="text-lg font-bold text-purple-300">Legal & Compliance</h2>
-						</div>
-						<div class="space-y-4">
-							{#if contract.termsAndConditions}
+						<section aria-labelledby="contract-payment">
+							<h2 id="contract-payment" class="eyebrow-mono">Payment</h2>
+							<dl class="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-3">
 								<div>
-									<h3 class="mb-2 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-										Terms & Conditions
-									</h3>
-									<p class="leading-relaxed whitespace-pre-wrap text-slate-300">
-										{contract.termsAndConditions}
-									</p>
+									<dt class="caption text-muted-foreground">Total value</dt>
+									<dd class="data-value-lg text-ink mt-0.5">
+										{formatMoney(contract.totalAmount)}
+									</dd>
 								</div>
-							{/if}
-							{#if contract.warrantyPeriod || contract.cancellationPolicy}
-								<div class="grid gap-4 md:grid-cols-2">
-									{#if contract.warrantyPeriod}
-										<div>
-											<h3 class="mb-1 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-												Warranty Period
-											</h3>
-											<p class="text-slate-300">{contract.warrantyPeriod}</p>
-										</div>
-									{/if}
-									{#if contract.cancellationPolicy}
-										<div>
-											<h3 class="mb-1 text-sm font-semibold tracking-wide text-slate-400 uppercase">
-												Cancellation Policy
-											</h3>
-											<p class="text-slate-300">{contract.cancellationPolicy}</p>
-										</div>
-									{/if}
-								</div>
-							{/if}
-						</div>
-					</section>
-				{/if}
-
-				<!-- Attachments -->
-				{#if contract.attachments && contract.attachments.length > 0}
-					<section
-						class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="mb-4 flex items-center gap-3">
-							<div class="rounded-lg bg-orange-500/20 p-2">
-								<svg
-									class="h-5 w-5 text-orange-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"
-									/>
-								</svg>
-							</div>
-							<h2 class="text-lg font-bold text-orange-300">Contract Documents</h2>
-						</div>
-						<AttachmentList attachments={contract.attachments} />
-					</section>
-				{/if}
-
-				<!-- Contract Linking -->
-				<section
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<ContractLinking {contract} {currentUser} />
-				</section>
-
-				<!-- Comments & Feedback -->
-				<ContractComments
-					{contract}
-					{currentUser}
-					{customerProfile}
-					{expertSupplierProfile}
-					onAddComment={handleAddComment}
-				/>
-			</div>
-
-			<!-- Right Column: Signatures & Actions -->
-			<div class="space-y-6">
-				<!-- Signatures -->
-				<section
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-emerald-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-emerald-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-								/>
-							</svg>
-						</div>
-						<h2 class="text-lg font-bold text-emerald-300">Signatures</h2>
-					</div>
-					<div class="space-y-4">
-						<!-- Customer Signature -->
-						<div class="rounded-xl bg-slate-700/50 p-4">
-							<div class="mb-3 flex items-center justify-between">
-								<h3 class="font-semibold text-slate-300">Customer</h3>
-								{#if contract.customerSigned}
-									<span class="flex items-center gap-1 text-emerald-400">
-										<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M5 13l4 4L19 7"
-											/>
-										</svg>
-										Signed
-									</span>
-								{:else}
-									<span class="text-yellow-400">Pending</span>
-								{/if}
-							</div>
-							<div class="flex items-center gap-2">
-								<Avatar url={contract.customerAvatarUrl} name={contract.customerName} />
 								<div>
-									<p class="text-sm font-medium text-slate-300">
-										{contract.customerName || `ID: ${contract.customerId.substring(0, 8)}...`}
-									</p>
-									<p class="text-xs text-slate-500">
-										{contract.customerSigned
-											? formatOptionalDate(contract.customerSignatureTimestamp)
-											: 'Awaiting signature'}
-									</p>
+									<dt class="caption text-muted-foreground">Advance</dt>
+									<dd class="data-value text-ink mt-0.5">
+										{formatMoney(contract.advanceAmount)}
+									</dd>
 								</div>
-							</div>
-						</div>
-
-						<!-- Expert/Supplier Signature -->
-						<div class="rounded-xl bg-slate-700/50 p-4">
-							<div class="mb-3 flex items-center justify-between">
-								<h3 class="font-semibold text-slate-300">
-									{isExpertContract ? 'Expert' : 'Supplier'}
-								</h3>
-								{#if contract.expertSupplierSigned}
-									<span class="flex items-center gap-1 text-emerald-400">
-										<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M5 13l4 4L19 7"
-											/>
-										</svg>
-										Signed
-									</span>
-								{:else}
-									<span class="text-yellow-400">Pending</span>
-								{/if}
-							</div>
-							<div class="flex items-center gap-2">
-								<Avatar url={contract.expertSupplierAvatarUrl} name={contract.expertSupplierName} />
 								<div>
-									<p class="text-sm font-medium text-slate-300">
-										{contract.expertSupplierName ||
-											`ID: ${contract.expertSupplierId.substring(0, 8)}...`}
-									</p>
-									<p class="text-xs text-slate-500">
-										{contract.expertSupplierSigned
-											? formatOptionalDate(contract.expertSupplierSignatureTimestamp)
-											: 'Awaiting signature'}
-									</p>
+									<dt class="caption text-muted-foreground">Balance</dt>
+									<dd class="data-value text-ink mt-0.5">{formatMoney(balance)}</dd>
 								</div>
-							</div>
-						</div>
-					</div>
-				</section>
-
-				<!-- Sign Contract Action -->
-				{#if canCurrentUserSign}
-					<section
-						class="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/20 to-emerald-600/20 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="text-center">
-							<div
-								class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/20"
-							>
-								<svg
-									class="h-6 w-6 text-emerald-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-									/>
-								</svg>
-							</div>
-							<h2 class="mb-2 text-xl font-bold text-emerald-300">Ready to Sign?</h2>
-							<p class="mb-4 text-sm text-slate-300">
-								As the {currentUser?.id === contract.customerId
-									? 'Customer'
-									: isExpertContract
-										? 'Expert'
-										: 'Supplier'}, you can sign this contract. Please review all details carefully.
-							</p>
-							<button
-								onclick={openSignatureModal}
-								disabled={isSigning}
-								class="w-full rounded-xl bg-emerald-500 px-6 py-3 font-semibold text-white shadow-lg transition-all duration-200 hover:bg-emerald-600 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-slate-500"
-							>
-								Sign Contract
-							</button>
-							{#if signMessage}
-								<p
-									class="mt-4 text-sm {signMessage.startsWith('Error:')
-										? 'text-red-400'
-										: 'text-emerald-400'}"
-								>
-									{signMessage}
+							</dl>
+							<div class="mt-4">
+								<h3 class="caption text-muted-foreground">Payment terms</h3>
+								<p class="body-sm text-ink mt-1 break-words whitespace-pre-line">
+									{contract.paymentTerms?.trim() || 'No payment terms were recorded.'}
 								</p>
-							{/if}
-						</div>
-					</section>
-				{/if}
-
-				<!-- Request Revision Action -->
-				{#if canRequestRevision}
-					<section
-						class="rounded-2xl border border-orange-500/30 bg-gradient-to-br from-orange-500/20 to-orange-600/20 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="text-center">
-							<div
-								class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-orange-500/20"
-							>
-								<svg
-									class="h-6 w-6 text-orange-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-									/>
-								</svg>
 							</div>
-							<h2 class="mb-2 text-xl font-bold text-orange-300">Need Changes?</h2>
-							<p class="mb-4 text-sm text-slate-300">
-								Request revisions to this contract. This will pause the signing process until
-								changes are made.
-							</p>
-							<button
-								onclick={openRevisionModal}
-								disabled={isSubmittingRevision}
-								class="w-full rounded-xl bg-orange-500 px-6 py-3 font-semibold text-white shadow-lg transition-all duration-200 hover:bg-orange-600 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-slate-500"
-							>
-								Request Revision
-							</button>
-						</div>
-					</section>
-				{/if}
+						</section>
 
-				<!-- Edit Contract Action -->
-				{#if canEditContract}
-					<section
-						class="rounded-2xl border border-blue-500/30 bg-gradient-to-br from-blue-500/20 to-blue-600/20 p-6 shadow-xl backdrop-blur-sm"
-					>
-						<div class="text-center">
-							<div
-								class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/20"
-							>
-								<svg
-									class="h-6 w-6 text-blue-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-									/>
-								</svg>
+						<section aria-labelledby="contract-timeline">
+							<h2 id="contract-timeline" class="eyebrow-mono">Timeline</h2>
+							<dl class="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+								<div>
+									<dt class="caption text-muted-foreground">Contract date</dt>
+									<dd class="data-value text-ink mt-0.5">{formatDate(contract.contractDate)}</dd>
+								</div>
+								<div>
+									<dt class="caption text-muted-foreground">Start date</dt>
+									<dd class="data-value text-ink mt-0.5">{formatDate(contract.startDate)}</dd>
+								</div>
+								<div>
+									<dt class="caption text-muted-foreground">Expected completion</dt>
+									<dd class="data-value text-ink mt-0.5">
+										{formatDate(contract.expectedCompletionDate)}
+									</dd>
+								</div>
+								<div>
+									<dt class="caption text-muted-foreground">Actual completion</dt>
+									<dd class="data-value text-ink mt-0.5">
+										{formatDate(contract.actualCompletionDate)}
+									</dd>
+								</div>
+								<div>
+									<dt class="caption text-muted-foreground">Warranty</dt>
+									<dd class="body-sm text-ink mt-0.5">
+										{contract.warrantyPeriod?.trim() || '—'}
+									</dd>
+								</div>
+							</dl>
+						</section>
+
+						<section aria-labelledby="contract-terms">
+							<h2 id="contract-terms" class="eyebrow-mono">Terms and cancellation</h2>
+							<div class="mt-3 space-y-4">
+								<div>
+									<h3 class="caption text-muted-foreground">Terms and conditions</h3>
+									<p class="body-sm text-ink mt-1 break-words whitespace-pre-line">
+										{contract.termsAndConditions?.trim() || 'No additional terms were provided.'}
+									</p>
+								</div>
+								<div>
+									<h3 class="caption text-muted-foreground">Cancellation policy</h3>
+									<p class="body-sm text-ink mt-1 break-words whitespace-pre-line">
+										{contract.cancellationPolicy?.trim() || 'No cancellation policy was recorded.'}
+									</p>
+								</div>
 							</div>
-							<h2 class="mb-2 text-xl font-bold text-blue-300">Edit Contract</h2>
-							<p class="mb-4 text-sm text-slate-300">
-								Make changes to address the revision request. The contract will be ready for signing
-								again after saving.
-							</p>
-							<a
-								href="/contracts/edit?id={contract.id}"
-								class="inline-block w-full rounded-xl bg-blue-500 px-6 py-3 font-semibold text-white shadow-lg transition-all duration-200 hover:bg-blue-600 hover:shadow-xl"
-							>
-								Edit Contract
-							</a>
-						</div>
-					</section>
-				{/if}
-
-				<!-- Contract Metadata -->
-				<section
-					class="rounded-2xl border border-slate-600/30 bg-slate-800/40 p-6 shadow-xl backdrop-blur-sm"
-				>
-					<div class="mb-4 flex items-center gap-3">
-						<div class="rounded-lg bg-slate-500/20 p-2">
-							<svg
-								class="h-5 w-5 text-slate-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-								/>
-							</svg>
-						</div>
-						<h2 class="text-lg font-bold text-slate-300">Contract Information</h2>
+						</section>
 					</div>
-					<div class="space-y-3 text-sm">
-						<div class="flex justify-between">
-							<span class="text-slate-400">Created</span>
-							<span class="text-slate-300">{formatDate(contract.createdAt)}</span>
-						</div>
-						<div class="flex justify-between">
-							<span class="text-slate-400">Last Updated</span>
-							<span class="text-slate-300">{formatDate(contract.updatedAt)}</span>
-						</div>
-						<div class="flex justify-between">
-							<span class="text-slate-400">Type</span>
-							<span class="text-slate-300">{contractTypeLabel}</span>
-						</div>
-					</div>
-				</section>
 
-				{#if contract.status === 'signed'}
-					<div
-						class="rounded-2xl border border-green-500/30 bg-gradient-to-br from-green-500/20 to-emerald-500/20 p-6 text-center shadow-xl backdrop-blur-sm"
-					>
-						<div
-							class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-green-500/20"
+					<aside class="space-y-4">
+						<Card size="sm">
+							<CardBody class="p-0">
+								<h2 class="eyebrow-mono px-4 pt-4 pb-2">Contract facts</h2>
+								<dl class="divide-hairline border-hairline divide-y border-t">
+									<div class="flex items-start justify-between gap-4 px-4 py-2.5">
+										<dt class="caption text-muted-foreground shrink-0 pt-0.5">Contract ID</dt>
+										<dd class="data-value text-ink min-w-0 text-end break-all">{contract.id}</dd>
+									</div>
+									<div class="flex items-start justify-between gap-4 px-4 py-2.5">
+										<dt class="caption text-muted-foreground shrink-0 pt-0.5">Type</dt>
+										<dd class="body-sm text-ink min-w-0 text-end">{typeLabel}</dd>
+									</div>
+									{#if requestHref}
+										<div class="flex items-start justify-between gap-4 px-4 py-2.5">
+											<dt class="caption text-muted-foreground shrink-0 pt-0.5">Source</dt>
+											<dd class="min-w-0 text-end">
+												<a
+													href={resolve(requestHref as '/requests')}
+													class="body-sm text-brand break-words hover:underline"
+												>
+													Open request
+												</a>
+											</dd>
+										</div>
+									{/if}
+									<div class="flex items-start justify-between gap-4 px-4 py-2.5">
+										<dt class="caption text-muted-foreground shrink-0 pt-0.5">Created</dt>
+										<dd class="data-value text-ink min-w-0 text-end">
+											{formatDate(contract.createdAt)}
+										</dd>
+									</div>
+									<div class="flex items-start justify-between gap-4 px-4 py-2.5">
+										<dt class="caption text-muted-foreground shrink-0 pt-0.5">Last updated</dt>
+										<dd class="data-value text-ink min-w-0 text-end">
+											{formatDateTime(contract.updatedAt)}
+										</dd>
+									</div>
+								</dl>
+							</CardBody>
+						</Card>
+					</aside>
+				</div>
+			</TabsContent>
+
+			<TabsContent value="discussion" class="pt-4">
+				<div class="max-w-3xl space-y-5">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h2 class="eyebrow-mono">Discussion</h2>
+						{#if canRequestRevision}
+							<Button
+								size="sm"
+								variant="outline"
+								class="btn-secondary"
+								onclick={openRevisionDialog}
+							>
+								<PencilSimpleIcon aria-hidden="true" />
+								Request revision
+							</Button>
+						{/if}
+					</div>
+
+					{#if canComment}
+						<Card size="sm">
+							<CardBody class="space-y-3">
+								<Field>
+									<FieldLabel for="new-contract-comment">Add a comment</FieldLabel>
+									<Textarea
+										id="new-contract-comment"
+										bind:value={commentText}
+										rows={3}
+										placeholder="Ask a question or record an agreement note."
+									/>
+									<FieldHelperText>
+										Comments are visible to both parties and stored on the contract.
+									</FieldHelperText>
+								</Field>
+								<div class="flex justify-end">
+									<Button
+										size="sm"
+										onclick={submitComment}
+										loading={isPostingComment}
+										loadingText="Posting"
+										disabled={!commentText.trim() || isPostingComment}
+									>
+										Post comment
+									</Button>
+								</div>
+							</CardBody>
+						</Card>
+					{:else}
+						<p class="caption text-muted-foreground">
+							Comments are closed while the contract is {formatStatus(status).toLowerCase()}.
+						</p>
+					{/if}
+
+					{#if commentNotice}
+						<Alert status="success">
+							<AlertIndicator><CheckCircleIcon aria-hidden="true" /></AlertIndicator>
+							<AlertContent>
+								<AlertDescription class="body-sm">{commentNotice}</AlertDescription>
+							</AlertContent>
+						</Alert>
+					{/if}
+
+					{#if commentError}
+						<Alert status="error">
+							<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+							<AlertContent>
+								<AlertTitle class="body-sm-strong">Comment not posted</AlertTitle>
+								<AlertDescription class="body-sm">{commentError}</AlertDescription>
+							</AlertContent>
+						</Alert>
+					{/if}
+
+					{#if comments.length === 0}
+						<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+							<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+								<ChatsCircleIcon size={24} aria-hidden="true" />
+							</EmptyIcon>
+							<EmptyContent>
+								<EmptyTitle class="display-sm">No discussion yet</EmptyTitle>
+								<EmptyDescription class="body-sm">
+									Questions, revision requests, and signature notes will appear here.
+								</EmptyDescription>
+							</EmptyContent>
+						</Empty>
+					{:else}
+						<ol class="space-y-5">
+							{#each comments as comment (comment.id)}
+								{@const name = authorName(comment.authorId)}
+								<li class="flex items-start gap-3">
+									<Avatar size="sm" class="shrink-0">
+										<AvatarFallback>{initialsOf(name)}</AvatarFallback>
+									</Avatar>
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="body-sm-strong text-ink">{name}</span>
+											<Badge size="sm" variant={commentTypeVariant(comment.type)}>
+												{commentTypeLabel(comment.type)}
+											</Badge>
+											<time class="data-value text-muted-foreground" datetime={comment.timestamp}>
+												{formatDateTime(comment.timestamp)}
+											</time>
+										</div>
+										<p class="body-sm text-ink mt-1 break-words whitespace-pre-line">
+											{comment.comment}
+										</p>
+										{#if comment.attachments?.length}
+											<ul class="mt-2 space-y-1">
+												{#each comment.attachments as file, index (`${comment.id}-${file.filePath}-${index}`)}
+													<li>
+														<a
+															href={safeUrl(file.filePath) ?? undefined}
+															target="_blank"
+															rel="external noopener noreferrer"
+															class="text-brand caption inline-flex max-w-full items-center gap-1.5 hover:underline"
+														>
+															<PaperclipIcon size={12} aria-hidden="true" />
+															<span class="truncate">{file.fileName}</span>
+														</a>
+													</li>
+												{/each}
+											</ul>
+										{/if}
+									</div>
+								</li>
+							{/each}
+						</ol>
+					{/if}
+				</div>
+			</TabsContent>
+
+			<TabsContent value="signatures" class="pt-4">
+				<div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+					<div class="space-y-4">
+						{#if signNotice}
+							<Alert status="success">
+								<AlertIndicator><CheckCircleIcon aria-hidden="true" /></AlertIndicator>
+								<AlertContent>
+									<AlertDescription class="body-sm">{signNotice}</AlertDescription>
+								</AlertContent>
+							</Alert>
+						{/if}
+
+						<ul
+							class="divide-hairline border-hairline bg-surface divide-y overflow-hidden rounded-lg border"
 						>
-							<svg
-								class="h-8 w-8 text-green-400"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-								/>
-							</svg>
-						</div>
-						<h3 class="mb-2 text-xl font-bold text-green-300">Contract Active</h3>
-						<p class="text-green-200/80">
-							This agreement has been signed by all parties and is now active.
+							<li class="flex flex-wrap items-center gap-3 px-4 py-3">
+								<Avatar size="sm">
+									<AvatarFallback
+										>{initialsOf(
+											displayName(customer, 'customer', contract.customerId)
+										)}</AvatarFallback
+									>
+								</Avatar>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<span class="body-sm-strong text-ink">
+											{displayName(customer, 'customer', contract.customerId)}
+										</span>
+										<Badge size="sm" variant="outline">Customer</Badge>
+										{#if isCurrentUserCustomer}
+											<Badge size="sm" variant="secondary">You</Badge>
+										{/if}
+									</div>
+									<p class="caption text-muted-foreground">
+										{contract.customerSigned
+											? `Signed ${formatDateTime(contract.customerSignatureTimestamp)}`
+											: 'Awaiting signature'}
+									</p>
+								</div>
+								<Badge size="sm" variant={contract.customerSigned ? 'success' : 'warning'}>
+									{contract.customerSigned ? 'Signed' : 'Pending'}
+								</Badge>
+							</li>
+
+							<li class="flex flex-wrap items-center gap-3 px-4 py-3">
+								<Avatar size="sm">
+									<AvatarFallback
+										>{initialsOf(
+											displayName(provider, 'provider', contract.expertSupplierId)
+										)}</AvatarFallback
+									>
+								</Avatar>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<span class="body-sm-strong text-ink">
+											{displayName(provider, 'provider', contract.expertSupplierId)}
+										</span>
+										<Badge size="sm" variant="outline">{providerRole}</Badge>
+										{#if isCurrentUserProvider}
+											<Badge size="sm" variant="secondary">You</Badge>
+										{/if}
+									</div>
+									<p class="caption text-muted-foreground">
+										{contract.expertSupplierSigned
+											? `Signed ${formatDateTime(contract.expertSupplierSignatureTimestamp)}`
+											: 'Awaiting signature'}
+									</p>
+								</div>
+								<Badge size="sm" variant={contract.expertSupplierSigned ? 'success' : 'warning'}>
+									{contract.expertSupplierSigned ? 'Signed' : 'Pending'}
+								</Badge>
+							</li>
+						</ul>
+
+						<p class="caption text-muted-foreground">
+							A contract becomes active when both parties have signed. Signing records your name,
+							role, and the time on this agreement.
 						</p>
 					</div>
-				{/if}
-			</div>
-		</div>
 
-		<!-- Back Button -->
-		<div class="text-center">
-			<button
-				onclick={() => goto('/contracts')}
-				class="inline-flex items-center gap-2 rounded-xl bg-slate-600 px-6 py-3 font-semibold text-white transition-colors hover:bg-slate-500"
-			>
-				<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M10 19l-7-7m0 0l7-7m-7 7h18"
-					/>
-				</svg>
-				Back to All Contracts
-			</button>
-		</div>
+					<aside>
+						<Card size="sm">
+							<CardBody class="space-y-3">
+								{#if canSign}
+									<p class="eyebrow-mono">Your signature</p>
+									<p class="body-sm text-muted-foreground">
+										Review the agreement before signing. You can add an optional note that is stored
+										with your signature.
+									</p>
+									<Button class="w-full" onclick={openSignDialog}>
+										<SignatureIcon aria-hidden="true" />
+										Sign contract
+									</Button>
+								{:else if currentUserSigned}
+									<p class="eyebrow-mono">Your signature</p>
+									<div class="flex items-center gap-2">
+										<SealCheckIcon size={18} class="text-success-ink" aria-hidden="true" />
+										<p class="body-sm-strong text-ink">Signed</p>
+									</div>
+									<p class="caption text-muted-foreground">
+										Recorded {formatDateTime(currentUserSignatureTimestamp)}.
+									</p>
+									{#if contract.status === 'awaiting_signatures'}
+										<p class="caption text-muted-foreground">Waiting on the other party to sign.</p>
+									{/if}
+								{:else}
+									<p class="eyebrow-mono">Your signature</p>
+									<p class="body-sm text-muted-foreground">
+										{#if contract.status === 'draft' || contract.status === 'awaiting_signatures'}
+											Signing is available to both parties on this contract.
+										{:else}
+											This contract is {formatStatus(contract.status).toLowerCase()}, so signing is
+											closed.
+										{/if}
+									</p>
+								{/if}
+							</CardBody>
+						</Card>
+					</aside>
+				</div>
+			</TabsContent>
+
+			<TabsContent value="files" class="pt-4">
+				<div class="max-w-3xl space-y-3">
+					<h2 class="eyebrow-mono">Contract documents</h2>
+
+					{#if attachments.length === 0}
+						<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+							<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+								<FileTextIcon size={24} aria-hidden="true" />
+							</EmptyIcon>
+							<EmptyContent>
+								<EmptyTitle class="display-sm">No files attached</EmptyTitle>
+								<EmptyDescription class="body-sm">
+									Documents attached to this contract will be listed here.
+								</EmptyDescription>
+							</EmptyContent>
+						</Empty>
+					{:else}
+						<ul
+							class="divide-hairline border-hairline bg-surface divide-y overflow-hidden rounded-lg border"
+						>
+							{#each attachments as file, index (`${file.filePath}-${index}`)}
+								<li>
+									<a
+										href={safeUrl(file.filePath) ?? undefined}
+										target="_blank"
+										rel="external noopener noreferrer"
+										class="hover:bg-surface-subtle flex items-center gap-3 px-3 py-2"
+									>
+										<FileTextIcon
+											size={16}
+											class="text-muted-foreground shrink-0"
+											aria-hidden="true"
+										/>
+										<span class="min-w-0 flex-1">
+											<span class="body-sm-strong text-ink block truncate">
+												{file.fileName || `Attachment ${index + 1}`}
+											</span>
+											<span class="caption text-muted-foreground block truncate">
+												{[file.fileType?.trim(), file.size > 0 ? formatFileSize(file.size) : '']
+													.filter(Boolean)
+													.join(' · ') || 'Attachment'}
+											</span>
+										</span>
+										<DownloadSimpleIcon
+											size={16}
+											class="text-muted-foreground shrink-0"
+											aria-hidden="true"
+										/>
+									</a>
+								</li>
+							{/each}
+						</ul>
+						<p class="caption text-muted-foreground">
+							Files open in a new tab. Only contract parties can access them.
+						</p>
+					{/if}
+				</div>
+			</TabsContent>
+		</Tabs>
 	{:else}
-		<div class="rounded-2xl bg-slate-700/50 p-8 text-center shadow-xl backdrop-blur-sm">
-			<div
-				class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-slate-600/50"
-			>
-				<svg
-					xmlns="http://www.w3.org/2000/svg"
-					width="24"
-					height="24"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="2"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					class="lucide lucide-clipboard-icon lucide-clipboard h-8 w-8 text-slate-400"
-					><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path
-						d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"
-					/></svg
-				>
-			</div>
-			<h2 class="mb-3 text-xl font-bold text-sky-400">Contract Not Found</h2>
-			<p class="mb-6 text-slate-300">
-				The requested contract (ID: {contractIdFromUrl || 'Unknown'}) could not be loaded or does
-				not exist.
-			</p>
-			<button
-				onclick={() => goto('/contracts')}
-				class="rounded-xl bg-emerald-500 px-6 py-3 font-semibold text-white hover:bg-emerald-600"
-			>
-				← Back to Contracts
-			</button>
-		</div>
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<WarningCircleIcon size={28} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<EmptyTitle class="display-sm">Contract unavailable</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					The contract could not be displayed. Retry or return to your contracts list.
+				</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm" onclick={retry}>Retry</Button>
+				<Button size="sm" variant="outline" class="btn-secondary">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/contracts')}>Back to contracts</a>
+					{/snippet}
+				</Button>
+			</EmptyActions>
+		</Empty>
 	{/if}
 </div>
 
-<!-- Signature Modal -->
-{#if showSignatureModal}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4 backdrop-blur-sm"
-		onclick={(e) => e.target === e.currentTarget && closeSignatureModal()}
-		onkeydown={(e) => e.key === 'Escape' && closeSignatureModal()}
-		role="button"
-		tabindex="0"
-		aria-label="Close modal"
-	>
-		<div
-			class="w-full max-w-2xl rounded-2xl border border-slate-600/30 bg-slate-800/90 p-6 shadow-2xl backdrop-blur-sm"
-		>
-			<div class="mb-6 flex items-center justify-between">
-				<div>
-					<h3 class="text-xl font-bold text-slate-200">Sign Contract</h3>
-					<p class="text-sm text-slate-400">Add optional comment (optional)</p>
-				</div>
-				<button
-					aria-label="Close modal"
-					onclick={closeSignatureModal}
-					class="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-700/50 hover:text-slate-300"
-				>
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M6 18L18 6M6 6l12 12"
-						/>
-					</svg>
-				</button>
-			</div>
+<Dialog bind:open={signOpen}>
+	<DialogBackdrop />
+	<DialogPositioner>
+		<DialogContent size="md">
+			<DialogHeader>
+				<DialogTitle class="display-sm">Sign this contract</DialogTitle>
+				<DialogCloseIcon />
+				<DialogDescription class="body-sm">
+					Signing records your name, role, and timestamp on this agreement. Review every term before
+					you continue.
+				</DialogDescription>
+			</DialogHeader>
 
-			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					handleSignContract();
-				}}
-				class="space-y-4"
-			>
-				<!-- Signature Comment -->
-				<div>
-					<label for="signature-comment" class="mb-2 block text-sm font-medium text-slate-400">
-						Comment (Optional)
-					</label>
-					<textarea
-						id="signature-comment"
-						bind:value={signatureComment}
-						placeholder="Add a comment about this signature (optional)"
-						rows="3"
-						class="w-full rounded-lg border border-slate-600/50 bg-slate-700/50 px-4 py-2 text-slate-200 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-					></textarea>
-				</div>
+			<DialogBody class="space-y-4">
+				{#if signError}
+					<Alert status="error">
+						<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+						<AlertContent>
+							<AlertTitle class="body-sm-strong">Contract not signed</AlertTitle>
+							<AlertDescription class="body-sm">{signError}</AlertDescription>
+						</AlertContent>
+					</Alert>
+				{/if}
 
-				<!-- Signature File Attachments -->
-				<div>
-					<label for="file-upload" class="mb-2 block text-sm font-medium text-slate-400">
-						Attachments (Optional)
-					</label>
-					<FileUpload
-						acceptedFileTypes={[
-							'image/jpeg',
-							'image/jpg',
-							'image/png',
-							'image/gif',
-							'image/webp',
-							'application/pdf',
-							'application/msword',
-							'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-							'application/vnd.ms-excel',
-							'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-							'.dwg',
-							'.dxf'
-						]}
-						maxFileSize={25 * 1024 * 1024}
-						multiple={true}
-						bind:files={signatureFiles}
+				<Field>
+					<FieldLabel for="signature-note">Note (optional)</FieldLabel>
+					<Textarea
+						id="signature-note"
+						bind:value={signatureNote}
+						rows={3}
+						placeholder="e.g. Approved with the agreed start date."
 					/>
-				</div>
+					<FieldHelperText>
+						Stored as a signature note on the contract, visible to both parties.
+					</FieldHelperText>
+				</Field>
+			</DialogBody>
 
-				<!-- Action Buttons -->
-				<div class="flex justify-end gap-3 pt-4">
-					<button
-						type="button"
-						onclick={closeSignatureModal}
-						class="rounded-lg bg-slate-600 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-500"
-					>
-						Cancel
-					</button>
-					<button
-						type="submit"
-						disabled={isSigning}
-						class="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-500"
-					>
-						{isSigning ? 'Signing...' : 'Confirm Sign'}
-					</button>
-				</div>
-			</form>
-		</div>
-	</div>
-{/if}
+			<DialogFooter>
+				<DialogCloseTrigger>
+					{#snippet asChild(props)}
+						<Button {...props()} variant="outline" class="btn-secondary">Cancel</Button>
+					{/snippet}
+				</DialogCloseTrigger>
+				<Button onclick={submitSignature} loading={isSigning} loadingText="Signing">
+					<SignatureIcon aria-hidden="true" />
+					Sign contract
+				</Button>
+			</DialogFooter>
+		</DialogContent>
+	</DialogPositioner>
+</Dialog>
 
-<!-- Revision Request Modal -->
-{#if showRevisionModal}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4 backdrop-blur-sm"
-		onclick={(e) => e.target === e.currentTarget && closeRevisionModal()}
-		onkeydown={(e) => e.key === 'Escape' && closeRevisionModal()}
-		role="button"
-		tabindex="0"
-		aria-label="Close modal"
-	>
-		<div
-			class="w-full max-w-2xl rounded-2xl border border-slate-600/30 bg-slate-800/90 p-6 shadow-2xl backdrop-blur-sm"
-		>
-			<div class="mb-6 flex items-center justify-between">
-				<div>
-					<h3 class="text-xl font-bold text-slate-200">Request Revision</h3>
-					<p class="text-sm text-slate-400">Explain what changes are needed</p>
-				</div>
-				<button
-					aria-label="Close modal"
-					onclick={closeRevisionModal}
-					class="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-700/50 hover:text-slate-300"
-				>
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M6 18L18 6M6 6l12 12"
-						/>
-					</svg>
-				</button>
-			</div>
+<Dialog bind:open={revisionOpen}>
+	<DialogBackdrop />
+	<DialogPositioner>
+		<DialogContent size="md">
+			<DialogHeader>
+				<DialogTitle class="display-sm">Request a revision</DialogTitle>
+				<DialogCloseIcon />
+				<DialogDescription class="body-sm">
+					This pauses signing and moves the contract back to revision requested. The customer can
+					then update the terms.
+				</DialogDescription>
+			</DialogHeader>
 
-			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					handleRevisionRequest();
-				}}
-				class="space-y-4"
-			>
-				<!-- Revision Comment -->
-				<div>
-					<label for="revision-comment" class="mb-2 block text-sm font-medium text-slate-400">
-						Revision Request (Required)
-					</label>
-					<textarea
-						id="revision-comment"
-						bind:value={revisionComment}
-						placeholder="Explain what changes are needed in the contract..."
-						rows="4"
-						class="w-full rounded-lg border border-slate-600/50 bg-slate-700/50 px-4 py-2 text-slate-200 placeholder-slate-500 focus:border-orange-500 focus:outline-none"
-						required
-					></textarea>
-				</div>
+			<DialogBody class="space-y-4">
+				{#if revisionError}
+					<Alert status="error">
+						<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+						<AlertContent>
+							<AlertTitle class="body-sm-strong">Revision not requested</AlertTitle>
+							<AlertDescription class="body-sm">{revisionError}</AlertDescription>
+						</AlertContent>
+					</Alert>
+				{/if}
 
-				<!-- Revision File Attachments -->
-				<div>
-					<label for="file-upload" class="mb-2 block text-sm font-medium text-slate-400">
-						Attachments (Optional)
-					</label>
-					<FileUpload
-						acceptedFileTypes={[
-							'image/jpeg',
-							'image/jpg',
-							'image/png',
-							'image/gif',
-							'image/webp',
-							'application/pdf',
-							'application/msword',
-							'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-							'application/vnd.ms-excel',
-							'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-							'.dwg',
-							'.dxf'
-						]}
-						maxFileSize={25 * 1024 * 1024}
-						multiple={true}
-						bind:files={revisionFiles}
+				<Field>
+					<FieldLabel for="revision-reason">What needs to change?</FieldLabel>
+					<Textarea
+						id="revision-reason"
+						bind:value={revisionReason}
+						rows={4}
+						placeholder="Describe the amount, date, scope, or term that needs revising."
 					/>
-				</div>
+					<FieldHelperText>Be specific; this note is visible to both parties.</FieldHelperText>
+				</Field>
+			</DialogBody>
 
-				<!-- Action Buttons -->
-				<div class="flex justify-end gap-3 pt-4">
-					<button
-						type="button"
-						onclick={closeRevisionModal}
-						class="rounded-lg bg-slate-600 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-500"
-					>
-						Cancel
-					</button>
-					<button
-						type="submit"
-						disabled={!isRevisionCommentValid || isSubmittingRevision}
-						class="rounded-lg bg-orange-500 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-slate-500"
-					>
-						{isSubmittingRevision ? 'Submitting...' : 'Submit Revision Request'}
-					</button>
-				</div>
-			</form>
-		</div>
-	</div>
-{/if}
+			<DialogFooter>
+				<DialogCloseTrigger>
+					{#snippet asChild(props)}
+						<Button {...props()} variant="outline" class="btn-secondary">Cancel</Button>
+					{/snippet}
+				</DialogCloseTrigger>
+				<Button
+					onclick={submitRevision}
+					loading={isSubmittingRevision}
+					loadingText="Sending"
+					disabled={!revisionReason.trim() || isSubmittingRevision}
+				>
+					Send revision request
+				</Button>
+			</DialogFooter>
+		</DialogContent>
+	</DialogPositioner>
+</Dialog>

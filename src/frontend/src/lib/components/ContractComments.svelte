@@ -4,7 +4,7 @@
 	import AttachmentList from './AttachmentList.svelte';
 	import Avatar from './Avatar.svelte';
 	import FileUpload from './FileUpload.svelte';
-	import type { AuthUser } from '$lib/stores/auth';
+	import type { AuthUser } from '$lib/types';
 
 	interface Props {
 		contract: Contract;

@@ -5,8 +5,8 @@
 	import QuoteSubmissionForm from '$lib/components/quotes/QuoteSubmissionForm.svelte';
 	import GeneralModal from '$lib/components/ui/GeneralModal.svelte';
 	import apiClient, { type MaterialRequestResponse } from '$lib/api';
-	import { authStore, type AuthUser } from '$lib/stores/auth';
-	import type { Chat } from '$lib/types';
+	import { authState } from '$lib/states/auth.svelte';
+	import type { AuthUser, Chat } from '$lib/types';
 
 	interface Props {
 		// --- PROPS ---
@@ -58,7 +58,7 @@
 
 	// --- COMPUTED PROPERTIES ---
 	let canSubmitQuote = $derived(
-		($authStore.user && $authStore.user.userType !== 'customer') ||
+		(authState.user && authState.user.userType !== 'customer') ||
 			(currentUser && currentUser.userType !== 'customer')
 	);
 	// Debug modal state changes
@@ -205,7 +205,7 @@
 
 	const handleQuoteSubmit = async () => {
 		console.log('Quote button clicked!', { currentUser, canSubmitQuote, chatDetails });
-		const user = $authStore.user || currentUser;
+		const user = authState.user || currentUser;
 		if (user && canSubmitQuote && chatDetails) {
 			console.log('User type:', user.userType);
 			try {
@@ -564,7 +564,7 @@
 	>
 		<QuoteSubmissionForm
 			requestId={chatDetails?.workRequestId || chatDetails?.materialRequestId || ''}
-			requestType={($authStore.user || currentUser)?.userType === 'supplier' ? 'material' : 'work'}
+			requestType={(authState.user || currentUser)?.userType === 'supplier' ? 'material' : 'work'}
 			request={availableRequests.find(
 				(req) => req.id === (chatDetails?.workRequestId || chatDetails?.materialRequestId)
 			) || null}

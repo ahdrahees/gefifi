@@ -9,6 +9,8 @@ import {
 	updateSessionEventsState
 } from '$lib/states/agent.svelte';
 import { inlineAgentState } from '$lib/states/inlineAgent.svelte';
+import type { AgentContext } from '$lib/agent/types';
+import type { JsonObject } from '$lib/types/json';
 import type {
 	AgentContentInput,
 	AgentContentPart,
@@ -17,12 +19,29 @@ import type {
 } from '$lib/types/agent-api';
 import { fileToInlineData, generateSessionId } from '$lib/utils/agentUtils';
 
-export async function newChat(userId: string, message: string, files: File[]) {
+/** Drop undefined fields so the context is a valid persisted JSON object. */
+function contextJson(context?: AgentContext): JsonObject {
+	if (!context) return { surface: 'home' };
+	return {
+		surface: context.surface,
+		...(context.entityType ? { entityType: context.entityType } : {}),
+		...(context.entityId ? { entityId: context.entityId } : {}),
+		...(context.title ? { title: context.title } : {})
+	};
+}
+
+export async function newChat(
+	userId: string,
+	message: string,
+	files: File[],
+	context?: AgentContext
+) {
 	// Create new session
 	const newSessionId = generateSessionId();
 
 	const state = {
-		sessionMetadata: { title: message.slice(0, 200) } // 200 characters
+		sessionMetadata: { title: message.slice(0, 200) }, // 200 characters
+		agentContext: contextJson(context)
 	};
 	const response = await agentApiClient.createSessionWithId(
 		CUSTOMER_AGENT_NAME,
@@ -42,6 +61,7 @@ export async function newChat(userId: string, message: string, files: File[]) {
 
 	// Delegate message sending to sendChat
 	await sendChat(newSessionId, userId, message, files);
+	return newSessionId;
 }
 
 export async function sendChat(sessionId: string, userId: string, message: string, files: File[]) {
@@ -157,12 +177,18 @@ export async function fetchSession(userId: string, sessionId: string) {
 	await loadSessionArtifacts(userId, sessionId);
 }
 
-export async function newInlineChat(userId: string, message: string, files: File[]) {
+export async function newInlineChat(
+	userId: string,
+	message: string,
+	files: File[],
+	context?: AgentContext
+) {
 	// Create new session
 	const newSessionId = generateSessionId();
 
 	const state = {
-		sessionMetadata: { title: message.slice(0, 200) } // 200 characters
+		sessionMetadata: { title: message.slice(0, 200) }, // 200 characters
+		agentContext: contextJson(context)
 	};
 	const response = await agentApiClient.createSessionWithId(
 		CUSTOMER_AGENT_NAME,
@@ -181,4 +207,5 @@ export async function newInlineChat(userId: string, message: string, files: File
 
 	// Send message
 	await sendChat(newSessionId, userId, message, files);
+	return newSessionId;
 }

@@ -1,391 +1,675 @@
-<!-- gefifi-2/src/frontend/src/routes/(app)/find-professionals/+page.svelte -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { authStore } from '$lib/stores/auth';
-	import type { AuthUser } from '$lib/types';
-	import apiClient from '$lib/api';
-	import ProfessionalCard from '$lib/components/ui/ProfessionalCard.svelte';
-	import SendInterestModal from '$lib/components/modals/SendInterestModal.svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { onMount } from 'svelte';
+	import {
+		Alert,
+		AlertActions,
+		AlertContent,
+		AlertDescription,
+		AlertIndicator,
+		AlertTitle
+	} from '@moduix/svelte-tailwind/alert';
+	import { Avatar, AvatarFallback, AvatarImage } from '@moduix/svelte-tailwind/avatar';
+	import { Badge } from '@moduix/svelte-tailwind/badge';
+	import { Button } from '@moduix/svelte-tailwind/button';
+	import { Card, CardBody } from '@moduix/svelte-tailwind/card';
+	import {
+		Dialog,
+		DialogBackdrop,
+		DialogBody,
+		DialogCloseIcon,
+		DialogCloseTrigger,
+		DialogContent,
+		DialogDescription,
+		DialogFooter,
+		DialogHeader,
+		DialogPositioner,
+		DialogTitle
+	} from '@moduix/svelte-tailwind/dialog';
+	import {
+		Empty,
+		EmptyActions,
+		EmptyContent,
+		EmptyDescription,
+		EmptyIcon,
+		EmptyTitle
+	} from '@moduix/svelte-tailwind/empty';
+	import { Field, FieldHelperText, FieldLabel } from '@moduix/svelte-tailwind/field';
+	import {
+		InputGroup,
+		InputGroupAddon,
+		InputGroupInput,
+		InputGroupText
+	} from '@moduix/svelte-tailwind/input-group';
+	import {
+		Select,
+		SelectDropdown,
+		SelectField,
+		SelectOption,
+		createListCollection
+	} from '@moduix/svelte-tailwind/select';
+	import {
+		SegmentGroup,
+		SegmentGroupIndicator,
+		SegmentGroupItem,
+		SegmentGroupItemHiddenInput,
+		SegmentGroupItemText
+	} from '@moduix/svelte-tailwind/segment-group';
+	import { Skeleton } from '@moduix/svelte-tailwind/skeleton';
+	import { Textarea } from '@moduix/svelte-tailwind/textarea';
+	import { toast } from '@moduix/svelte-tailwind/toast';
+	import {
+		ArrowLeftIcon,
+		BriefcaseIcon,
+		ChatCircleTextIcon,
+		CheckCircleIcon,
+		MagnifyingGlassIcon,
+		MapPinIcon,
+		PaperPlaneTiltIcon,
+		TruckIcon,
+		UsersThreeIcon,
+		WarningCircleIcon,
+		WrenchIcon
+	} from 'phosphor-svelte';
+	import apiClient, { ApiError } from '$lib/api';
+	import { authState } from '$lib/states/auth.svelte';
+	import type { AuthUser } from '$lib/types';
 
-	let currentUser: AuthUser | null = $state(null);
+	type RoleFilter = 'all' | 'expert' | 'supplier';
+	type Provider = AuthUser & { userType: 'expert' | 'supplier' };
+	type CategoryItem = { label: string; value: string };
 
-	authStore.subscribe((auth) => {
-		currentUser = auth.user;
-	});
-
-	let allExperts: AuthUser[] = $state([]);
-	let allSuppliers: AuthUser[] = $state([]);
-
-	let searchTerm: string = $state('');
-	let selectedType: 'all' | 'expert' | 'supplier' = $state('all');
-
-	let isLoading: boolean = $state(true);
-	let errorMessage: string | null = $state(null);
-	let viewedProfessional: AuthUser | null = $state(null);
-
-	function professionalName(professional: AuthUser) {
-		return professional.userType === 'supplier'
-			? professional.profile?.companyName || professional.email?.split('@')[0] || 'Supplier'
-			: professional.profile?.fullName || professional.email?.split('@')[0] || 'Professional';
+	function readRole(value: string | null): RoleFilter {
+		return value === 'expert' || value === 'supplier' ? value : 'all';
 	}
 
-	onMount(async () => {
-		if (currentUser?.userType !== 'customer') {
-			errorMessage = 'Access denied. This page is for customers only.';
-			isLoading = false;
-			return;
+	function messageFor(error: unknown, fallback: string): string {
+		if (error instanceof ApiError) return error.data?.message || error.message || fallback;
+		if (error instanceof Error) return error.message || fallback;
+		return fallback;
+	}
+
+	function displayName(provider: AuthUser): string {
+		const profile = provider.profile;
+		if (provider.userType === 'supplier') {
+			return profile?.companyName?.trim() || profile?.fullName?.trim() || 'Supplier';
 		}
+		return profile?.fullName?.trim() || profile?.companyName?.trim() || 'Expert';
+	}
 
-		// params are passed from material/Expert request
-		selectedType = (page.url.searchParams.get('type') as 'expert' | 'supplier') || 'all';
+	function categoryOf(provider: AuthUser): string {
+		const value =
+			provider.userType === 'expert' ? provider.profile?.expertise : provider.profile?.category;
+		return value?.trim() ?? '';
+	}
 
-		await fetchData();
+	function roleLabel(provider: AuthUser): string {
+		return provider.userType === 'supplier' ? 'Supplier' : 'Expert';
+	}
+
+	function initials(name: string): string {
+		const parts = name.trim().split(/\s+/).filter(Boolean);
+		if (parts.length === 0) return '?';
+		return parts
+			.slice(0, 2)
+			.map((part) => part[0]?.toUpperCase() ?? '')
+			.join('');
+	}
+
+	let currentUser = $derived(authState.user);
+	const isCustomer = $derived(currentUser?.userType === 'customer');
+	const inviteRequestId = $derived((page.url.searchParams.get('request-id') ?? '').trim());
+	const inviteMode = $derived(inviteRequestId.length > 0);
+	const inviteRole = $derived<'expert' | 'supplier'>(
+		page.url.searchParams.get('type') === 'supplier' ? 'supplier' : 'expert'
+	);
+	const inviteRequestType = $derived(inviteRole === 'supplier' ? 'material' : 'work');
+
+	let roleFilter = $state<RoleFilter>(
+		(page.url.searchParams.get('request-id') ?? '').trim()
+			? page.url.searchParams.get('type') === 'supplier'
+				? 'supplier'
+				: 'expert'
+			: readRole(page.url.searchParams.get('type'))
+	);
+	let searchTerm = $state(page.url.searchParams.get('q') ?? '');
+	let categoryFilter = $state('all');
+
+	let providers = $state<Provider[]>([]);
+	let isLoading = $state(true);
+	let loadErrorMessage = $state('');
+	let errorStatus = $state<number | null>(null);
+
+	const showLoading = $derived(authState.isLoading || isLoading);
+
+	let messageOpen = $state(false);
+	let messageTarget = $state<AuthUser | null>(null);
+	let messageText = $state('');
+	let messageError = $state('');
+	let isSending = $state(false);
+
+	let invitingId = $state<string | null>(null);
+	let invitedIds = $state<string[]>([]);
+	const skeletonRows = Array.from({ length: 6 }, (_, index) => index);
+
+	// The (app) layout only mounts this page once auth is resolved.
+	onMount(() => {
+		if (authState.user?.userType === 'customer') {
+			void loadProviders();
+		}
 	});
 
-	async function fetchData() {
+	async function loadProviders() {
 		isLoading = true;
-		errorMessage = null;
+		loadErrorMessage = '';
+		errorStatus = null;
+
 		try {
-			const [expertsData, suppliersData] = await Promise.all([
+			const [experts, suppliers] = await Promise.all([
 				apiClient.getExperts(),
 				apiClient.getSuppliers()
 			]);
+			const currentId = currentUser?.id;
 
-			allExperts = expertsData;
-			allSuppliers = suppliersData;
-		} catch (err: unknown) {
-			console.error('Error fetching professionals:', err);
-			errorMessage = err instanceof Error ? err.message : 'Failed to load professionals list.';
+			providers = [...experts, ...suppliers]
+				.filter(
+					(provider): provider is Provider =>
+						provider.userType === 'expert' || provider.userType === 'supplier'
+				)
+				.filter((provider) => provider.id !== currentId);
+		} catch (error: unknown) {
+			errorStatus = error instanceof ApiError ? error.status : null;
+			loadErrorMessage = messageFor(error, 'Could not load the professional directory.');
 		} finally {
 			isLoading = false;
 		}
 	}
 
-	function filterAndSortProfessionals(
-		currentSearchTerm: string,
-		currentSelectedType: 'all' | 'expert' | 'supplier',
-		currentExperts: AuthUser[],
-		currentSuppliers: AuthUser[],
-		currentLocalUser: AuthUser | null
-	): AuthUser[] {
-		if (currentExperts.length === 0 && currentSuppliers.length === 0 && !isLoading) {
-			return [];
+	function categoriesFor(role: RoleFilter): string[] {
+		const values: string[] = [];
+		for (const provider of providers) {
+			if (inviteMode && provider.userType !== inviteRole) continue;
+			if (role !== 'all' && provider.userType !== role) continue;
+			const value = categoryOf(provider);
+			if (value && !values.includes(value)) values.push(value);
 		}
-
-		let combinedList: AuthUser[] = [];
-		if (currentSelectedType === 'all') {
-			combinedList = [...currentExperts, ...currentSuppliers];
-		} else if (currentSelectedType === 'expert') {
-			combinedList = currentExperts;
-		} else if (currentSelectedType === 'supplier') {
-			combinedList = currentSuppliers;
-		}
-
-		let filteredList = combinedList;
-		if (currentSearchTerm.trim() !== '') {
-			const lowerSearchTerm = currentSearchTerm.toLowerCase().trim();
-			filteredList = combinedList.filter((prof) => {
-				if (!prof || !prof.profile) return false;
-				const profile = prof.profile;
-				const name = String(profile.fullName || profile.companyName || '').toLowerCase();
-				const expertise = String(
-					prof.userType === 'expert' ? profile.expertise || '' : ''
-				).toLowerCase();
-				const category = String(
-					prof.userType === 'supplier' ? profile.category || '' : ''
-				).toLowerCase();
-				const location = String(profile.location || '').toLowerCase();
-
-				return (
-					name.includes(lowerSearchTerm) ||
-					(prof.userType === 'expert' && expertise.includes(lowerSearchTerm)) ||
-					(prof.userType === 'supplier' && category.includes(lowerSearchTerm)) ||
-					location.includes(lowerSearchTerm)
-				);
-			});
-		}
-
-		if (
-			currentLocalUser?.profile?.location &&
-			currentSearchTerm.trim() === '' &&
-			currentSelectedType === 'all'
-		) {
-			const customerLocationLower = currentLocalUser.profile.location.toLowerCase();
-			const nearby: AuthUser[] = [];
-			const others: AuthUser[] = [];
-			filteredList.forEach((prof) => {
-				if (prof.profile?.location?.toLowerCase().includes(customerLocationLower)) {
-					nearby.push(prof);
-				} else {
-					others.push(prof);
-				}
-			});
-
-			const seen = new Set<string>();
-			const uniqueNearby = nearby.filter((p) => {
-				if (!p?.id || seen.has(p.id)) return false;
-				seen.add(p.id);
-				return true;
-			});
-			const uniqueOthers = others.filter((p) => p?.id && !seen.has(p.id));
-
-			return [...uniqueNearby, ...uniqueOthers];
-		}
-
-		return filteredList;
+		return values.sort((a, b) => a.localeCompare(b));
 	}
 
-	// This is derived rather than written by an $effect: the old effect called
-	// a function that assigned displayedProfessionals, so the effect depended
-	// on its own output and looped with effect_update_depth_exceeded.
-	let displayedProfessionals = $derived(
-		filterAndSortProfessionals(searchTerm, selectedType, allExperts, allSuppliers, currentUser)
+	const categoryValues = $derived(categoriesFor(roleFilter));
+
+	const categoryItems = $derived.by((): CategoryItem[] => [
+		{ label: 'All categories', value: 'all' },
+		...categoryValues.map((value) => ({ label: value, value }))
+	]);
+
+	const categoryCollection = $derived(createListCollection({ items: categoryItems }));
+
+	const filteredProviders = $derived.by((): Provider[] => {
+		const terms = searchTerm.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+		return providers
+			.filter((provider) => {
+				if (inviteMode && provider.userType !== inviteRole) return false;
+				if (roleFilter !== 'all' && provider.userType !== roleFilter) return false;
+
+				const category = categoryOf(provider);
+				if (categoryFilter !== 'all' && category !== categoryFilter) return false;
+
+				if (terms.length === 0) return true;
+
+				const haystack = [
+					displayName(provider),
+					provider.profile?.companyName ?? '',
+					provider.profile?.fullName ?? '',
+					category,
+					provider.profile?.location ?? '',
+					provider.profile?.experience ?? ''
+				]
+					.join(' ')
+					.toLowerCase();
+
+				return terms.every((term) => haystack.includes(term));
+			})
+			.sort((a, b) => displayName(a).localeCompare(displayName(b)));
+	});
+
+	const hasFilters = $derived(
+		searchTerm.trim() !== '' || roleFilter !== 'all' || categoryFilter !== 'all'
 	);
 
-	let showInterestModal = $state(false);
-	let currentTargetProfessionalId: string | null = $state(null);
-	let currentTargetProfessionalName: string | null = $state(null);
-	let currentTargetProfessionalType: 'expert' | 'supplier' | undefined = $state();
-
-	function handleOpenInterestModal(eventDetail: {
-		userId: string;
-		userName: string;
-		userType: 'expert' | 'supplier';
-	}) {
-		currentTargetProfessionalId = eventDetail.userId;
-		currentTargetProfessionalName = eventDetail.userName;
-		currentTargetProfessionalType = eventDetail.userType;
-		showInterestModal = true;
+	function setRoleFilter(next: RoleFilter) {
+		roleFilter = next;
+		if (categoryFilter !== 'all' && !categoriesFor(next).includes(categoryFilter)) {
+			categoryFilter = 'all';
+		}
 	}
 
-	function handleCloseInterestModal() {
-		showInterestModal = false;
+	function clearFilters() {
+		searchTerm = '';
+		setRoleFilter('all');
+		categoryFilter = 'all';
 	}
 
-	function handleInterestSuccessfullySent(detail: { chatId?: string }) {
-		console.log('Interest successfully sent, event from modal:', detail);
+	function openMessage(provider: AuthUser) {
+		messageTarget = provider;
+		messageText = '';
+		messageError = '';
+		messageOpen = true;
 	}
 
-	function getProfessionalName(prof: AuthUser): string {
-		return prof.profile?.fullName || prof.profile?.companyName || prof.email || 'Professional';
+	async function sendMessage() {
+		if (!messageTarget || isSending) return;
+
+		isSending = true;
+		messageError = '';
+
+		try {
+			const result = await apiClient.sendInterest({
+				targetUserId: messageTarget.id,
+				...(messageText.trim()
+					? { initialMessageContent: messageText.trim() }
+					: { predefinedMessageKey: 'CUSTOMER_INTEREST_IN_PROVIDER' })
+			});
+
+			messageOpen = false;
+			await goto(result?.chatId ? resolve(`/chat/${result.chatId}`) : resolve('/chat'));
+		} catch (error: unknown) {
+			messageError = messageFor(error, 'Could not start the chat. Try again.');
+		} finally {
+			isSending = false;
+		}
+	}
+
+	async function inviteProvider(provider: AuthUser) {
+		if (!inviteMode || !inviteRequestId || invitingId || invitedIds.includes(provider.id)) return;
+
+		invitingId = provider.id;
+
+		try {
+			if (provider.userType === 'expert') {
+				await apiClient.inviteToWorkRequest(inviteRequestId, {
+					userIds: [provider.id],
+					userType: 'expert'
+				});
+			} else {
+				await apiClient.inviteToMaterialRequest(inviteRequestId, {
+					userIds: [provider.id]
+				});
+			}
+
+			invitedIds = [...invitedIds, provider.id];
+			toast.success('Invitation sent', {
+				description: `${displayName(provider)} will see this request in their opportunities.`
+			});
+		} catch (error: unknown) {
+			toast.error('Could not send the invitation', {
+				description: messageFor(error, 'Check the request status and try again.')
+			});
+		} finally {
+			invitingId = null;
+		}
 	}
 </script>
 
-<div class="space-y-6 pb-10">
-	<header class="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-		<h1 class="text-3xl font-bold text-emerald-400">Find Experts & Suppliers</h1>
-		<!-- Potential future add: button for advanced filter modal -->
-	</header>
+<svelte:head>
+	<title>Find professionals · Gefifi</title>
+</svelte:head>
 
-	<!-- Search and Filter Controls -->
-	<div
-		class="sticky top-16 z-20 border-b border-slate-700/50 bg-slate-800/80 py-4 backdrop-blur-md sm:top-0"
-	>
-		<div class="grid grid-cols-1 gap-4 rounded-lg bg-slate-700/30 p-3 shadow-md md:grid-cols-3">
-			<div class="md:col-span-2">
-				<label for="search-professionals" class="mb-1.5 block text-sm font-medium text-sky-300"
-					>Search by Name, Skill, Material, Location...</label
-				>
-				<input
-					type="text"
-					id="search-professionals"
-					bind:value={searchTerm}
-					placeholder="e.g., Carpenter, Bricks, Chennai..."
-					class="w-full rounded-lg border border-slate-600 bg-slate-700/80 px-4 py-2.5 text-gray-100 shadow-inner transition-colors outline-none placeholder:text-slate-400/70 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-				/>
-			</div>
-			<div>
-				<label for="type-selector" class="mb-1.5 block text-sm font-medium text-sky-300"
-					>Filter by Type</label
-				>
-				<select
-					id="type-selector"
-					bind:value={selectedType}
-					class="w-full appearance-none rounded-lg border border-slate-600 bg-slate-700/80 px-4 py-2.5 pr-8 text-gray-100 shadow-inner transition-colors outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-					style="background-image: url('data:image/svg+xml,%3csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 20 20\'%3e%3cpath stroke=\'%2364748b\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'1.5\' d=\'M6 8l4 4 4-4\'/%3e%3c/svg%3e'); background-position: right 0.5rem center; background-repeat: no-repeat; background-size: 1.5em 1.5em;"
-				>
-					<option value="all">All Professionals</option>
-					<option value="expert">Experts Only</option>
-					<option value="supplier">Suppliers Only</option>
-				</select>
-			</div>
-		</div>
-	</div>
-
-	<!-- Results Area -->
-	{#if isLoading}
-		<div class="flex h-64 flex-col items-center justify-center pt-10">
-			<svg
-				class="mr-3 -ml-1 h-10 w-10 animate-spin text-emerald-500"
-				xmlns="http://www.w3.org/2000/svg"
-				fill="none"
-				viewBox="0 0 24 24"
-			>
-				<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"
-				></circle>
-				<path
-					class="opacity-75"
-					fill="currentColor"
-					d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-				></path>
-			</svg>
-			<p class="mt-3 text-lg text-slate-300">Loading professionals...</p>
-		</div>
-	{:else if errorMessage}
-		<div
-			class="rounded-lg border border-red-700/80 bg-red-600/30 p-6 text-center text-red-200 shadow-xl"
-		>
-			<h3 class="mb-2 text-xl font-semibold">Oops! Something went wrong.</h3>
-			<p>{errorMessage}</p>
-			<button
-				class="mt-4 rounded-md bg-sky-500 px-5 py-2 text-sm font-medium text-white shadow-md transition-colors hover:bg-sky-600"
-				onclick={fetchData}
-			>
-				Try Again
-			</button>
-		</div>
-	{:else if displayedProfessionals.length === 0}
-		<div class="rounded-xl bg-slate-700/50 p-10 text-center shadow-lg">
-			<svg
-				xmlns="http://www.w3.org/2000/svg"
-				fill="none"
-				viewBox="0 0 24 24"
-				stroke-width="1.5"
-				stroke="currentColor"
-				class="mx-auto mb-6 h-20 w-20 text-slate-500"
-			>
-				<path
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					d="M17.982 18.725A7.488 7.488 0 0012 15.75a7.488 7.488 0 00-5.982 2.975m11.963 0a9 9 0 10-11.963 0m11.963 0A8.966 8.966 0 0112 21a8.966 8.966 0 01-5.982-2.275M15 9.75a3 3 0 11-6 0 3 3 0 016 0z"
-				/>
-			</svg>
-			<h2 class="mb-2 text-2xl font-semibold text-sky-400">No Professionals Found</h2>
-			<p class="text-slate-300">
-				Try adjusting your search term or filter.
-				{#if searchTerm.trim() !== '' || selectedType !== 'all'}
-					<button
-						class="ml-1 text-emerald-400 underline hover:text-emerald-300"
-						onclick={() => {
-							searchTerm = '';
-							selectedType = 'all';
-						}}
-					>
-						Clear search & filters
-					</button>
-				{/if}
+<div class="space-y-6">
+	<header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+		<div class="min-w-0">
+			<p class="eyebrow-mono">{inviteMode ? 'Invite' : 'Directory'}</p>
+			<h1 class="display-md text-ink mt-1">
+				{inviteMode
+					? `Invite ${inviteRole === 'supplier' ? 'suppliers' : 'experts'}.`
+					: 'Find professionals.'}
+			</h1>
+			<p class="body-sm text-muted-foreground mt-1 max-w-2xl">
+				{inviteMode
+					? `Invite ${inviteRole === 'supplier' ? 'suppliers' : 'experts'} to quote on this request. They will see it in their opportunities and can express interest.`
+					: "Browse experts and suppliers by trade, category, and location. Details come from each provider's profile."}
 			</p>
 		</div>
-	{:else}
-		<div class="grid grid-cols-1 gap-5 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
-			{#each displayedProfessionals as professional (professional.id)}
-				<ProfessionalCard
-					{professional}
-					onSendInterest={(detail) => handleOpenInterestModal(detail)}
-					onViewProfile={(selected) => (viewedProfessional = selected)}
-				/>
+		{#if inviteMode && inviteRequestId}
+			<Button size="sm" variant="outline" class="btn-secondary shrink-0">
+				{#snippet asChild(props)}
+					<a
+						{...props()}
+						href={resolve(`/requests/${inviteRequestId}?type=${inviteRequestType}` as '/requests')}
+					>
+						<ArrowLeftIcon aria-hidden="true" />
+						Open request
+					</a>
+				{/snippet}
+			</Button>
+		{:else if isCustomer && !showLoading && !loadErrorMessage}
+			<p class="caption text-muted-foreground shrink-0" aria-live="polite">
+				{filteredProviders.length} of {providers.length} shown
+			</p>
+		{/if}
+	</header>
+
+	{#if isCustomer && !showLoading && !loadErrorMessage}
+		<div class="border-hairline bg-surface rounded-lg border p-3">
+			<div class="flex flex-col gap-3 lg:flex-row lg:items-center">
+				<InputGroup size="sm" class="w-full lg:max-w-sm">
+					<InputGroupAddon align="inline">
+						<InputGroupText>
+							<MagnifyingGlassIcon aria-hidden="true" />
+						</InputGroupText>
+					</InputGroupAddon>
+					<InputGroupInput
+						bind:value={searchTerm}
+						placeholder="Search name, company, trade, location"
+						aria-label="Search professionals"
+						autocomplete="off"
+					/>
+				</InputGroup>
+
+				<div class="flex flex-wrap items-center gap-2 lg:ml-auto">
+					{#if !inviteMode}
+						<span class="eyebrow-mono">Role</span>
+						<SegmentGroup
+							size="sm"
+							value={roleFilter}
+							aria-label="Filter by role"
+							onValueChange={(details) => {
+								if (details.value) setRoleFilter(details.value as RoleFilter);
+							}}
+						>
+							<SegmentGroupIndicator />
+							<SegmentGroupItem value="all">
+								<SegmentGroupItemHiddenInput />
+								<SegmentGroupItemText>All</SegmentGroupItemText>
+							</SegmentGroupItem>
+							<SegmentGroupItem value="expert">
+								<SegmentGroupItemHiddenInput />
+								<SegmentGroupItemText>Experts</SegmentGroupItemText>
+							</SegmentGroupItem>
+							<SegmentGroupItem value="supplier">
+								<SegmentGroupItemHiddenInput />
+								<SegmentGroupItemText>Suppliers</SegmentGroupItemText>
+							</SegmentGroupItem>
+						</SegmentGroup>
+					{/if}
+
+					{#if categoryValues.length > 0}
+						<Select
+							class="w-full sm:w-52"
+							collection={categoryCollection}
+							value={[categoryFilter]}
+							onValueChange={(details) => {
+								categoryFilter = details.value[0] ?? 'all';
+							}}
+						>
+							<SelectField
+								placeholder="All categories"
+								triggerProps={{ 'aria-label': 'Filter by category' }}
+							/>
+							<SelectDropdown>
+								{#each categoryCollection.items as item (item.value)}
+									<SelectOption {item}>{item.label}</SelectOption>
+								{/each}
+							</SelectDropdown>
+						</Select>
+					{/if}
+				</div>
+			</div>
+		</div>
+	{/if}
+
+	{#if !isCustomer}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<UsersThreeIcon size={24} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<EmptyTitle class="display-sm">The directory is for customers</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					Experts and suppliers find work from the opportunities page. This directory is where
+					customers browse providers.
+				</EmptyDescription>
+			</EmptyContent>
+			<EmptyActions>
+				<Button size="sm">
+					{#snippet asChild(props)}
+						<a {...props()} href={resolve('/home')}>Back to home</a>
+					{/snippet}
+				</Button>
+			</EmptyActions>
+		</Empty>
+	{:else if showLoading}
+		<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" aria-busy="true">
+			{#each skeletonRows as row (row)}
+				<Card size="sm">
+					<CardBody class="flex flex-col gap-4">
+						<div class="flex items-start gap-3">
+							<Skeleton class="size-10 rounded-full" />
+							<div class="flex-1 space-y-2">
+								<Skeleton class="h-4 w-40" />
+								<Skeleton class="h-3 w-24" />
+							</div>
+						</div>
+						<div class="space-y-2">
+							<Skeleton class="h-3 w-32" />
+							<Skeleton class="h-3 w-48" />
+						</div>
+						<Skeleton class="h-8 w-28" />
+					</CardBody>
+				</Card>
 			{/each}
 		</div>
+	{:else if loadErrorMessage}
+		<Alert status="error">
+			<AlertIndicator>
+				<WarningCircleIcon aria-hidden="true" />
+			</AlertIndicator>
+			<AlertContent>
+				<AlertTitle class="body-sm-strong">Could not load the directory</AlertTitle>
+				<AlertDescription class="body-sm">{loadErrorMessage}</AlertDescription>
+				<AlertActions>
+					<Button
+						size="sm"
+						variant="outline"
+						class="btn-secondary"
+						onclick={() => void loadProviders()}
+					>
+						Retry
+					</Button>
+					{#if errorStatus === 401}
+						<Button size="sm" variant="link">
+							{#snippet asChild(props)}
+								<a {...props()} href={resolve('/auth/login')}>Sign in again</a>
+							{/snippet}
+						</Button>
+					{/if}
+				</AlertActions>
+			</AlertContent>
+		</Alert>
+	{:else if filteredProviders.length === 0}
+		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-10">
+			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
+				<UsersThreeIcon size={24} aria-hidden="true" />
+			</EmptyIcon>
+			<EmptyContent>
+				<EmptyTitle class="display-sm">
+					{hasFilters ? 'No professionals match these filters' : 'No professionals yet'}
+				</EmptyTitle>
+				<EmptyDescription class="body-sm">
+					{hasFilters
+						? 'Try a different search term, role, or category.'
+						: 'Providers appear here after they complete their profile.'}
+				</EmptyDescription>
+			</EmptyContent>
+			{#if hasFilters}
+				<EmptyActions>
+					<Button size="sm" variant="outline" class="btn-secondary" onclick={clearFilters}>
+						Clear search and filters
+					</Button>
+				</EmptyActions>
+			{/if}
+		</Empty>
+	{:else}
+		<ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+			{#each filteredProviders as provider (provider.id)}
+				<li>
+					<Card size="sm" class="h-full">
+						<CardBody class="flex h-full flex-col gap-4">
+							<div class="flex items-start gap-3">
+								<Avatar size="md">
+									{#if provider.profile?.avatarUrl}
+										<AvatarImage src={provider.profile.avatarUrl} alt={displayName(provider)} />
+									{/if}
+									<AvatarFallback>{initials(displayName(provider))}</AvatarFallback>
+								</Avatar>
+
+								<div class="min-w-0 flex-1">
+									<p class="body-sm-strong text-ink break-words">{displayName(provider)}</p>
+									<div class="mt-1 flex flex-wrap items-center gap-2">
+										<Badge variant="outline" size="sm" class="gap-1">
+											{#if provider.userType === 'supplier'}
+												<TruckIcon size={12} aria-hidden="true" />
+											{:else}
+												<WrenchIcon size={12} aria-hidden="true" />
+											{/if}
+											{roleLabel(provider)}
+										</Badge>
+										{#if categoryOf(provider)}
+											<span class="caption text-muted-foreground">{categoryOf(provider)}</span>
+										{/if}
+									</div>
+								</div>
+							</div>
+
+							{#if provider.profile?.location || provider.profile?.experience}
+								<dl class="grid gap-2">
+									{#if provider.profile?.location}
+										<div class="flex items-start gap-2">
+											<MapPinIcon
+												class="text-muted-foreground mt-0.5 shrink-0"
+												size={14}
+												aria-hidden="true"
+											/>
+											<div class="min-w-0">
+												<dt class="sr-only">Location</dt>
+												<dd class="body-sm text-ink truncate">{provider.profile.location}</dd>
+											</div>
+										</div>
+									{/if}
+									{#if provider.profile?.experience}
+										<div class="flex items-start gap-2">
+											<BriefcaseIcon
+												class="text-muted-foreground mt-0.5 shrink-0"
+												size={14}
+												aria-hidden="true"
+											/>
+											<div class="min-w-0">
+												<dt class="sr-only">Experience</dt>
+												<dd class="body-sm text-ink">{provider.profile.experience}</dd>
+											</div>
+										</div>
+									{/if}
+								</dl>
+							{/if}
+
+							<div class="mt-auto flex items-center justify-end pt-1">
+								{#if inviteMode}
+									<Button
+										size="sm"
+										variant={invitedIds.includes(provider.id) ? 'outline' : 'default'}
+										class={invitedIds.includes(provider.id) ? 'btn-secondary' : ''}
+										disabled={invitingId === provider.id || invitedIds.includes(provider.id)}
+										onclick={() => void inviteProvider(provider)}
+									>
+										{#if invitedIds.includes(provider.id)}
+											<CheckCircleIcon aria-hidden="true" />
+											Invited
+										{:else if invitingId === provider.id}
+											Inviting…
+										{:else}
+											<PaperPlaneTiltIcon aria-hidden="true" />
+											Invite
+										{/if}
+									</Button>
+								{:else}
+									<Button
+										size="sm"
+										variant="outline"
+										class="btn-secondary"
+										onclick={() => openMessage(provider)}
+									>
+										<ChatCircleTextIcon aria-hidden="true" />
+										Message
+									</Button>
+								{/if}
+							</div>
+						</CardBody>
+					</Card>
+				</li>
+			{/each}
+		</ul>
 	{/if}
 </div>
 
-<!-- SendInterestModal Integration -->
-{#if currentTargetProfessionalId && currentTargetProfessionalName && currentTargetProfessionalType}
-	<SendInterestModal
-		bind:show={showInterestModal}
-		targetProfessionalId={currentTargetProfessionalId}
-		targetProfessionalName={currentTargetProfessionalName}
-		onClose={handleCloseInterestModal}
-		onInterestSent={handleInterestSuccessfullySent}
-		professionalType={currentTargetProfessionalType}
-	/>
-{/if}
+<Dialog bind:open={messageOpen}>
+	<DialogBackdrop />
+	<DialogPositioner>
+		<DialogContent size="sm">
+			<DialogHeader>
+				<DialogTitle class="display-sm">
+					{messageTarget ? `Message ${displayName(messageTarget)}` : 'Start a chat'}
+				</DialogTitle>
+				<DialogCloseIcon />
+				<DialogDescription class="body-sm">
+					{messageTarget
+						? `This opens a chat with ${displayName(messageTarget)} in your Chats list.`
+						: 'Choose a professional to start a chat.'}
+				</DialogDescription>
+			</DialogHeader>
 
-{#if viewedProfessional}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-		onclick={() => (viewedProfessional = null)}
-		onkeydown={(event) => {
-			if (event.key === 'Escape') viewedProfessional = null;
-		}}
-		role="dialog"
-		aria-modal="true"
-		aria-label="Professional profile"
-		tabindex="-1"
-	>
-		<div
-			class="w-full max-w-lg rounded-2xl border border-slate-600/50 bg-slate-800 p-6 shadow-2xl"
-			onclick={(event) => event.stopPropagation()}
-			onkeydown={(event) => event.stopPropagation()}
-			role="document"
-		>
-			<div class="mb-5 flex items-start justify-between gap-4">
-				<div class="flex items-center gap-4">
-					<img
-						src={viewedProfessional.profile?.avatarUrl ||
-							(viewedProfessional.userType === 'expert'
-								? '/images/default-avatar.png'
-								: '/images/warehouse.png')}
-						alt={professionalName(viewedProfessional)}
-						class="h-16 w-16 rounded-full border-2 border-emerald-600 object-cover p-1"
+			<DialogBody class="grid gap-4">
+				<Field>
+					<FieldLabel>
+						Message
+						<span class="text-muted-foreground font-normal">(optional)</span>
+					</FieldLabel>
+					<Textarea
+						bind:value={messageText}
+						rows={4}
+						placeholder={messageTarget
+							? `Tell ${displayName(messageTarget)} what you need…`
+							: 'Describe what you need…'}
 					/>
-					<div>
-						<h2 class="text-xl font-bold text-emerald-300">{professionalName(viewedProfessional)}</h2>
-						<span class="text-xs font-semibold uppercase tracking-wider text-slate-400">
-							{viewedProfessional.userType}
-						</span>
-					</div>
-				</div>
-				<button
-					onclick={() => (viewedProfessional = null)}
-					class="rounded-lg p-2 text-slate-400 hover:bg-slate-700 hover:text-slate-200"
-					aria-label="Close profile"
-				>
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M6 18L18 6M6 6l12 12"
-						/>
-					</svg>
-				</button>
-			</div>
-			<dl class="space-y-3 text-sm">
-				{#if viewedProfessional.userType === 'expert' && viewedProfessional.profile?.expertise}
-					<div>
-						<dt class="text-slate-400">Expertise</dt>
-						<dd class="text-slate-200">{viewedProfessional.profile.expertise}</dd>
-					</div>
-				{/if}
-				{#if viewedProfessional.userType === 'supplier' && viewedProfessional.profile?.category}
-					<div>
-						<dt class="text-slate-400">Materials</dt>
-						<dd class="text-slate-200">{viewedProfessional.profile.category}</dd>
-					</div>
-				{/if}
-				{#if viewedProfessional.profile?.location}
-					<div>
-						<dt class="text-slate-400">Location</dt>
-						<dd class="text-slate-200">{viewedProfessional.profile.location}</dd>
-					</div>
-				{/if}
-				{#if viewedProfessional.profile?.experience}
-					<div>
-						<dt class="text-slate-400">Experience</dt>
-						<dd class="text-slate-200">{viewedProfessional.profile.experience}</dd>
-					</div>
-				{/if}
-			</dl>
-			<p class="mt-5 text-xs text-slate-500">
-				Reviews and ratings are not available in the demo yet. Use Send Interest to start a
-				conversation.
-			</p>
-		</div>
-	</div>
-{/if}
+					<FieldHelperText>Leave it blank to send a short introduction.</FieldHelperText>
+				</Field>
 
-<style lang="postcss">
-	/* Add any page-specific styles here if needed, e.g., for the sticky header spacing */
-</style>
+				{#if messageError}
+					<Alert status="error">
+						<AlertIndicator>
+							<WarningCircleIcon aria-hidden="true" />
+						</AlertIndicator>
+						<AlertContent>
+							<AlertTitle class="body-sm-strong">Could not start the chat</AlertTitle>
+							<AlertDescription class="body-sm">{messageError}</AlertDescription>
+						</AlertContent>
+					</Alert>
+				{/if}
+			</DialogBody>
+
+			<DialogFooter>
+				<DialogCloseTrigger>
+					{#snippet asChild(props)}
+						<Button {...props()} variant="outline" class="btn-secondary">Cancel</Button>
+					{/snippet}
+				</DialogCloseTrigger>
+				<Button onclick={sendMessage} loading={isSending} loadingText="Starting chat">
+					<ChatCircleTextIcon aria-hidden="true" />
+					Start chat
+				</Button>
+			</DialogFooter>
+		</DialogContent>
+	</DialogPositioner>
+</Dialog>

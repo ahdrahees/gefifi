@@ -33,7 +33,7 @@ export type UserProfile = {
 };
 
 /**
- * Represents the authenticated user object stored in the authStore.
+ * Represents the authenticated user object stored in the auth state.
  * This is the primary user object used throughout the frontend.
  * It omits sensitive data like the password.
  */
@@ -66,16 +66,16 @@ export type WorkRequest = {
 	materialsSuggested?: string;
 	expirationDate?: string;
 	status:
-	| 'open'
-	| 'in_discussion'
-	| 'awaiting_quotes'
-	| 'contracted'
-	| 'in_progress'
-	| 'completed'
-	| 'cancelled'
-	| 'closed'
-	| 'disputed'
-	| 'expired';
+		| 'open'
+		| 'in_discussion'
+		| 'awaiting_quotes'
+		| 'contracted'
+		| 'in_progress'
+		| 'completed'
+		| 'cancelled'
+		| 'closed'
+		| 'disputed'
+		| 'expired';
 	createdAt: string;
 	updatedAt: string;
 	category?: string;
@@ -178,6 +178,7 @@ export type Message = {
 	requestId?: string; // Request ID for quote messages
 	requestType?: 'work' | 'material'; // Request type for quote messages
 	quoteAmount?: number; // Quote amount for quote messages
+	quoteCurrency?: string; // Currency for quote amount
 	quoteValidity?: string; // Quote validity date for quote messages
 	quoteTitle?: string; // Quote title for quote messages
 	// Message type for different message formats
@@ -350,6 +351,7 @@ export type QuoteMessage = Message & {
 	requestId: string;
 	requestType: 'work' | 'material';
 	quoteAmount?: number;
+	quoteCurrency?: string;
 	quoteValidity?: string;
 	quoteTitle?: string;
 };

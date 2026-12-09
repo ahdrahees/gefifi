@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "moduix": {
+      "commit": "9d613d45277cfb84bc812f5b6275254b0fbb33a9",
+      "computedHash": "80cd944f28fb83b2f9654adc8d8152b9a9958de70e751187f0af891eb08df07d",
+      "skillPath": "skills/moduix/SKILL.md",
+      "source": "Blinks44/moduix",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

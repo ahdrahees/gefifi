@@ -1,6 +1,7 @@
 import type { AgentEvent, AgentSession, ArtifactPart } from '$lib/types/agent-api';
 import { FastHistory } from '$lib/utils/FastHistory.svelte';
 import { inlineAgentState } from '$lib/states/inlineAgent.svelte';
+import { resetAgentUi } from '$lib/agent/agentUi.svelte';
 
 /**
  * State that holds agent sessions. `events` field is not in detail.
@@ -133,4 +134,5 @@ export function resetAgentState() {
 
 	inlineAgentState.sessionId = null;
 	inlineAgentState.isModalOpen = false;
+	resetAgentUi();
 }

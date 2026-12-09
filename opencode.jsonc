@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Format files after write/edit/patch using the repo's Prettier setup.
+  "formatter": true,
+  // Generated build output should not trigger filesystem updates.
+  "watcher": {
+    "ignore": ["build/**", ".svelte-kit/**", ".tmp/**", ".bun/**", ".cache/**"]
+  },
+}

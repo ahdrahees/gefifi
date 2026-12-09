@@ -1,7 +1,6 @@
 <!-- src/frontend/src/lib/components/requests/RequestsHeader.svelte -->
 <script lang="ts">
-
-	import type { AuthUser } from '$lib/stores/auth';
+	import type { AuthUser } from '$lib/types';
 
 	interface Props {
 		currentUser: AuthUser | null;

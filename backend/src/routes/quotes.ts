@@ -6,7 +6,14 @@ import { uploadFile } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
-import { usersDB, workRequestsDB, materialRequestsDB, quotesDB, chatsDB, contractsDB } from '../data';
+import {
+	usersDB,
+	workRequestsDB,
+	materialRequestsDB,
+	quotesDB,
+	chatsDB,
+	contractsDB
+} from '../data';
 
 const router = Router();
 
@@ -909,6 +916,7 @@ router.post(
 				requestId: requestId,
 				requestType: requestType as 'work' | 'material',
 				quoteAmount: amount ? parseFloat(amount) : undefined,
+				quoteCurrency: currency,
 				quoteValidity: validityDate.toISOString(),
 				quoteTitle: title
 			} as any; // Cast to any to include QuoteMessage fields

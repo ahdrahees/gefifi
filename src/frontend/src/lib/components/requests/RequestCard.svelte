@@ -1,7 +1,7 @@
 <!-- src/frontend/src/lib/components/requests/RequestCard.svelte -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import type { AuthUser } from '$lib/stores/auth';
+	import type { AuthUser } from '$lib/types';
 	import type { RequestWithType } from '$lib/types';
 
 	interface Props {

@@ -1,8 +1,14 @@
 import { browser } from '$app/environment';
-import { get } from 'svelte/store';
-import { authStore, type AuthUser } from './stores/auth'; // Assuming AuthUser is exported from the auth store
+import { getAuthState, type AuthUser } from './states/auth.svelte'; // AuthUser is re-exported alongside the auth state
 import { API_BASE_URL } from './config';
-import type { Chat, Message, MessagesResponse, UserInterestResponse, Contract } from './types';
+import type {
+	Chat,
+	Message,
+	MessagesResponse,
+	UserInterestResponse,
+	Contract,
+	Attachment
+} from './types';
 
 // Access VITE_API_URL (set in .env file at the root of the SvelteKit project, e.g., gefifi-2/frontend/.env or gefifi-2/.env)
 
@@ -60,7 +66,7 @@ async function request<T = any>( // Default T to any if not specified by caller
 	}
 
 	if (requiresAuth) {
-		const currentAuth = get(authStore); // Get current auth state synchronously
+		const currentAuth = getAuthState(); // Get current auth state synchronously
 		const token = currentAuth.token; // Extract token
 
 		if (!token) {
@@ -159,6 +165,7 @@ export interface MaterialRequestData {
 	deliveryDate?: string;
 	linkedWorkRequestId?: string;
 	expirationDate?: string;
+	attachments?: Attachment[];
 	items: {
 		itemName: string;
 		quantity: string;
@@ -523,8 +530,19 @@ const apiClient = {
 			true
 		);
 	},
-	getChatMessages: (chatId: string): Promise<MessagesResponse> => {
-		return request<MessagesResponse>(`/chat/${chatId}/messages`, 'GET', undefined, true);
+	getChatMessages: (
+		chatId: string,
+		options?: { limit?: number; offset?: number }
+	): Promise<MessagesResponse> => {
+		const params = new URLSearchParams();
+		if (options?.limit !== undefined) params.set('limit', String(options.limit));
+		if (options?.offset !== undefined) params.set('offset', String(options.offset));
+		const queryString = params.toString();
+		const suffix = queryString ? `?${queryString}` : '';
+		return request<MessagesResponse>(`/chat/${chatId}/messages${suffix}`, 'GET', undefined, true);
+	},
+	signChatVoiceUrl: (chatId: string, audioUrl: string): Promise<{ url: string }> => {
+		return request<{ url: string }>(`/chat/${chatId}/voice-url`, 'POST', { audioUrl }, true);
 	},
 	sendChatMessage: (chatId: string, data: ChatMessageData): Promise<Message> => {
 		return request<Message>(`/chat/${chatId}/messages`, 'POST', data, true);
@@ -543,7 +561,31 @@ const apiClient = {
 	updateContract: (contractId: string, data: ContractData): Promise<ContractResponse> => {
 		return request<ContractResponse>(`/contracts/${contractId}`, 'PUT', data, true);
 	},
-	signContract: (contractId: string): Promise<ContractResponse> => {
+	signContract: (
+		contractId: string,
+		options?: {
+			// The signing route reads both fields from multipart form data.
+			signatureComment?: string;
+			signatureFiles?: File[];
+		}
+	): Promise<ContractResponse> => {
+		const signatureComment = options?.signatureComment?.trim();
+		const signatureFiles = options?.signatureFiles ?? [];
+
+		if (signatureComment || signatureFiles.length > 0) {
+			const formData = new FormData();
+			if (signatureComment) formData.append('signatureComment', signatureComment);
+			signatureFiles.forEach((file) => formData.append('signatureFiles', file));
+
+			return request<ContractResponse>(
+				`/contracts/${contractId}/sign`,
+				'PUT',
+				formData,
+				true,
+				true
+			);
+		}
+
 		return request<ContractResponse>(`/contracts/${contractId}/sign`, 'PUT', undefined, true);
 	},
 	addContractComment: (
