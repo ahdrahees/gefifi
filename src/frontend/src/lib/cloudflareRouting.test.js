@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { onRequest } from '../../../../functions/[[path]].js';
 
+/**
+ * @param {string} [body]
+ * @returns {Response}
+ */
 function shellResponse(body = '<!doctype html><title>Gefifi</title>') {
 	return new Response(body, {
 		status: 200,
@@ -8,6 +12,10 @@ function shellResponse(body = '<!doctype html><title>Gefifi</title>') {
 	});
 }
 
+/**
+ * @param {string} pathname
+ * @param {{ method?: string, shell?: Response }} [options]
+ */
 function context(pathname, { method = 'GET', shell = shellResponse() } = {}) {
 	const assets = vi.fn(async () => shell);
 	const next = vi.fn(async () => new Response('static', { status: 200 }));
@@ -20,7 +28,7 @@ function context(pathname, { method = 'GET', shell = shellResponse() } = {}) {
 }
 
 describe('Cloudflare SPA fallback', () => {
-	it.each(['/', '/privacy', '/terms', '/privacy/', '/200'])(
+	it.each(['/', '/privacy', '/terms', '/privacy/', '/offline', '/200'])(
 		'lets the public or shell route %s pass through',
 		async (path) => {
 			const { context: ctx, assets, next } = context(path);
@@ -57,7 +65,10 @@ describe('Cloudflare SPA fallback', () => {
 			expect(response.headers.get('cache-control')).toBe('no-store');
 			expect(response.headers.get('x-robots-tag')).toBe('noindex');
 			expect(assets).toHaveBeenCalledOnce();
-			expect(String(assets.mock.calls[0][0])).toContain('/200');
+			const firstCall = /** @type {[RequestInfo | URL, RequestInit | undefined] | undefined} */ (
+				/** @type {unknown} */ (assets.mock.calls[0])
+			);
+			expect(String(firstCall?.[0] ?? '')).toContain('/200');
 			expect(next).not.toHaveBeenCalled();
 		}
 	);

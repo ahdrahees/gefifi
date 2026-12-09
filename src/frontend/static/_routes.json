@@ -22,6 +22,8 @@
 		"/robots.txt",
 		"/sitemap.xml",
 		"/sw.js",
+		"/offline",
+		"/offline/",
 		"/offline.html",
 		"/*.js",
 		"/*.css",
