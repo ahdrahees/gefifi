@@ -35,6 +35,11 @@ const config = {
 			hooks: {
 				client: 'src/frontend/src/hooks.client'
 			}
+		},
+		paths: {
+			// The app is served from the domain root. Absolute asset URLs keep
+			// prerendered HTML and DevTools previews loading CSS from any route.
+			relative: false
 		}
 		// If your app is a true SPA (no server-side rendering at all),
 		// you might need to explicitly turn off SSR.
