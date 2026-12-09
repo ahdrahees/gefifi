@@ -31,12 +31,34 @@ The host must serve:
 | `/200.html`                                            | `build/200.html` (SPA shell)             |
 | Any authenticated app route without a prerendered file | `build/200.html`                         |
 
+### Build environment
+
+Set these in the Cloudflare Pages project before building:
+
+- `VITE_API_BASE_URL` — Express backend origin, without `/api`
+- `VITE_AGENT_API_URL` — agent backend origin
+- `VITE_GOOGLE_CLIENT_ID`
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_AUTH_DOMAIN`
+- `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_STORAGE_BUCKET`
+- `VITE_FIREBASE_MESSAGING_SENDER_ID`
+- `VITE_FIREBASE_APP_ID`
+
+The Firebase values are public client configuration, not secrets. Firebase is
+initialized only in the browser so prerendering does not need them, but the
+client still does.
+
 Examples:
 
-- **Netlify / Cloudflare Pages**: `static/_redirects` is copied to the build and
-  handles this.
+- **Cloudflare Pages**: use the repository root, build with
+  `bun install --frozen-lockfile && bun run build`, and publish `build`. The
+  checked-in `static/_redirects` maps `/privacy` and `/terms` to their
+  prerendered files before the `/200.html` SPA fallback.
 - **Firebase Hosting**: `firebase.json` points at `build/` and rewrites unknown
   paths to `/200.html`. Run the frontend build before `firebase deploy`.
+- **Netlify / Cloudflare Pages**: `static/_redirects` is copied to the build and
+  handles the fallback.
 - **Nginx**: `try_files $uri /200.html;`
 - **Caddy**: `try_files {path} /200.html`
 

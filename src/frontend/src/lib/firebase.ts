@@ -22,21 +22,28 @@ const firebaseConfig = {
 };
 
 // --- App Initialization (Singleton Pattern) ---
-// This ensures Firebase is initialized only once across your entire app.
+// Firebase is a browser-only service for this app. During prerendering (the
+// public landing, privacy, and terms pages) there is no API key or auth state,
+// and `getAuth()` would throw. Keep the services uninitialized on the server;
+// every consumer only touches them from client-side code.
 let app: FirebaseApp;
-if (!getApps().length) {
-	app = initializeApp(firebaseConfig);
-	console.log('[Firebase] Firebase App initialized.');
-} else {
-	app = getApps()[0];
-	console.log('[Firebase] Re-using existing Firebase App instance.');
-}
+let auth: Auth;
+let functions: Functions;
+let db: Firestore;
 
-// --- Services ---
-// Get a reference to the Auth, Functions, and Firestore services.
-const auth: Auth = getAuth(app);
-const functions: Functions = getFunctions(app, 'asia-south1');
-const db: Firestore = getFirestore(app);
+if (browser) {
+	if (!getApps().length) {
+		app = initializeApp(firebaseConfig);
+		console.log('[Firebase] Firebase App initialized.');
+	} else {
+		app = getApps()[0];
+		console.log('[Firebase] Re-using existing Firebase App instance.');
+	}
+
+	auth = getAuth(app);
+	functions = getFunctions(app, 'asia-south1');
+	db = getFirestore(app);
+}
 
 // --- Emulator Connection (opt-in) ---
 // Emulators are never assumed. A regular dev session talks to the live Firebase
