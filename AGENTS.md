@@ -27,6 +27,11 @@ For a finished slice, run this straight through without asking at each step:
 4. Push and wait for the re-review. Repeat until Greptile reports it is safe to merge.
 5. Stop: report the PR link and Greptile's verdict. Never merge without being asked.
 
+## Deploy checks
+
+- A green Cloudflare Pages build only proves the upload succeeded. After any hosting or routing change, follow redirects on the deployment URL for `/`, `/home`, `/privacy`, `/terms`, `/sitemap.xml`, `/robots.txt`, `/manifest.json`, and `/sw.js`; every request must end at `200`, never a loop.
+- Cloudflare Pages applies `_redirects` before static assets and redirects `.html` to extensionless URLs. Never add `/* /200.html 200`; keep the SPA fallback in `functions/[[path]].js` and exclude static assets in `_routes.json`.
+
 ## Browser profiles for live QA on Browser
 
 - Customer: `chrome-oma`; second customer session: `chrome-starlit`.
