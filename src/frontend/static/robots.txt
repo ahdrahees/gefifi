@@ -4,7 +4,7 @@ Allow: /privacy
 Allow: /terms
 
 # Authenticated app routes and the design QA surface are not for search.
-Disallow: /auth/
+Disallow: /auth
 Disallow: /home
 Disallow: /agent
 Disallow: /contracts
@@ -19,5 +19,7 @@ Disallow: /find-professionals
 Disallow: /profile
 Disallow: /help
 Disallow: /design-preview
+Disallow: /200.html
+Disallow: /offline.html
 
 Sitemap: https://gefifi.at0.app/sitemap.xml

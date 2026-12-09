@@ -402,11 +402,11 @@ The current `providerNav` is shared by both provider roles (`navigation.ts:109-1
 
 ### 5.1 Brand assets
 
-| Risk                               | Evidence                                                                                                                                         | Decision                                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| Logo assets (resolved)             | `src/frontend/static/logo.svg` and `logo-dark.svg` are now present (house-G, 512×512); `logo.svg` uses `#0B8564`, `logo-dark.svg` uses `#14C392` | The shell switches the `src` from `themeState.resolved`; no PNG fallback remains. Keep both files in sync with the brand mark |
-| PNG wordmarks are not theme-aware  | The PNGs have fixed colors and cannot switch to `#14C392` in dark mode                                                                           | Use two SVG sources or a single `currentColor` inline mark; switch by resolved `data-moduix-color-scheme`                     |
-| PWA screenshots show the legacy UI | `static/manifest.json:89-104` points at `desktop-home.png` and `mobile-chat.png` from the old UI; `start_url` is `/` (`:5`)                      | Update screenshots and start URL after the new shell ships                                                                    |
+| Risk                              | Evidence                                                                                                                                            | Decision                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Logo assets (resolved)            | `src/frontend/static/logo.svg` and `logo-dark.svg` are now present (house-G, 512×512); `logo.svg` uses `#0B8564`, `logo-dark.svg` uses `#14C392`    | The shell switches the `src` from `themeState.resolved`; no PNG fallback remains. Keep both files in sync with the brand mark |
+| PNG wordmarks are not theme-aware | The PNGs have fixed colors and cannot switch to `#14C392` in dark mode                                                                              | Use two SVG sources or a single `currentColor` inline mark; switch by resolved `data-moduix-color-scheme`                     |
+| PWA manifest refreshed (resolved) | `manifest.json` now starts at `/home`, uses the canonical `/requests/new` and `/chat` shortcuts, and no longer references the legacy UI screenshots | Add new screenshots only after the desktop/mobile visual QA pass                                                              |
 
 ### 5.2 Route and permission gaps
 
