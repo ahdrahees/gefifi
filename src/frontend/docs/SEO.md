@@ -15,8 +15,12 @@ though the authenticated app runs as an SPA.
   - Open Graph and Twitter metadata
   - Organization, WebSite, SoftwareApplication, and FAQPage JSON-LD
   - `https://gefifi.at0.app/og/gefifi-og.png` (1200×630)
-- `src/frontend/static/_redirects` rewrites unknown paths to `/200.html` for
-  hosts that support Netlify/Cloudflare-style `_redirects`.
+- `functions/[[path]].js` serves the SPA shell for authenticated app routes
+  through Cloudflare Pages' `ASSETS` binding. It does not use a `_redirects`
+  catch-all: Cloudflare applies redirects before static assets and normalises
+  `.html` paths, which causes `/200.html` loops.
+- `src/frontend/static/_routes.json` excludes static assets and the public
+  landing/legal pages from Function invocation.
 - `src/frontend/static/robots.txt` allows the landing, privacy, and terms pages
   and disallows authenticated app routes and `/design-preview`.
 - `src/frontend/static/sitemap.xml` lists the landing, privacy, and terms pages.
@@ -52,13 +56,12 @@ client still does.
 Examples:
 
 - **Cloudflare Pages**: use the repository root, build with
-  `bun install --frozen-lockfile && bun run build`, and publish `build`. The
-  checked-in `static/_redirects` maps `/privacy` and `/terms` to their
-  prerendered files before the `/200.html` SPA fallback.
+  `bun install --frozen-lockfile && bun run build`, and publish `build`.
+  `functions/[[path]].js` serves the app shell; `build/_routes.json` keeps
+  static assets and public pages out of the Function. Do not add a
+  `/* /200.html` `_redirects` rule.
 - **Firebase Hosting**: `firebase.json` points at `build/` and rewrites unknown
   paths to `/200.html`. Run the frontend build before `firebase deploy`.
-- **Netlify / Cloudflare Pages**: `static/_redirects` is copied to the build and
-  handles the fallback.
 - **Nginx**: `try_files $uri /200.html;`
 - **Caddy**: `try_files {path} /200.html`
 
@@ -71,11 +74,13 @@ marketing page for every app route.
 2. `build/index.html` contains the landing headline, canonical link, OG tags,
    and JSON-LD.
 3. `build/200.html` exists and is the SPA shell.
-4. On the deployed host:
+4. On the deployed host, follow redirects and assert a terminal `200`:
    - `/` returns the landing page in the initial HTML (view source).
    - `/home` loads the app shell and the client router.
-   - `/sitemap.xml` or `/robots.txt` can be added later if the host supports
-     static files; no sitemap is generated yet.
+   - `/privacy` and `/terms` return the prerendered legal pages.
+   - `/sitemap.xml`, `/robots.txt`, `/manifest.json`, and `/sw.js` return their
+     static files.
+   - No checked URL ends in a redirect loop.
 
 ## Canonical domain
 
