@@ -38,10 +38,10 @@
 	class="shell-frame bg-canvas border-0"
 >
 	<AppSidebar {role} {user} {activePath} {preview} />
-	<SidebarInset class="bg-canvas flex min-h-dvh flex-col">
+	<SidebarInset class="bg-canvas flex h-dvh min-h-0 flex-col">
 		<AppTopbar {title} {breadcrumbs} {actions} {preview} />
 		<main
-			class="mx-auto w-full max-w-[100rem] flex-1 px-4 pt-6 pb-24 sm:px-6 lg:px-8 lg:pt-8 lg:pb-10"
+			class="mx-auto min-h-0 w-full max-w-[100rem] flex-1 overflow-y-auto px-4 pt-6 pb-24 sm:px-6 lg:px-8 lg:pt-8 lg:pb-10"
 		>
 			{@render children()}
 		</main>
