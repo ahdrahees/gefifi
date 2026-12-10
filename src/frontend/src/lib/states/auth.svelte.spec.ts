@@ -27,7 +27,6 @@ const mocks = vi.hoisted(() => {
 		signInWithCustomToken: vi.fn(),
 		signOut: vi.fn(),
 		resetAgentState: vi.fn(),
-		disableAutoSelect: vi.fn(),
 		auth: { currentUser: null as { uid: string } | null }
 	};
 });
@@ -81,8 +80,6 @@ describe('auth state', () => {
 		});
 		mocks.signOut.mockReset().mockResolvedValue(undefined);
 		mocks.resetAgentState.mockReset();
-		mocks.disableAutoSelect.mockReset();
-		window.google = { accounts: { id: { disableAutoSelect: mocks.disableAutoSelect } } };
 	});
 
 	it('clears an expired stored token and surfaces the session error', async () => {
@@ -179,8 +176,43 @@ describe('auth state', () => {
 		expect(authState.user).toBeNull();
 		expect(localStorage.getItem('authToken')).toBeNull();
 		expect(localStorage.getItem('authUser')).toBeNull();
-		expect(mocks.disableAutoSelect).toHaveBeenCalled();
 		expect(mocks.signOut).toHaveBeenCalledWith(mocks.auth);
 		expect(mocks.resetAgentState).toHaveBeenCalled();
+	});
+
+	it('preserves the ApiError status and message when Google login fails', async () => {
+		mocks.getMe.mockResolvedValue(null);
+		const { googleLogin } = await importAuth();
+		const apiError = new mocks.ApiError('Unauthorized', 401, {
+			message: 'Google token is invalid or expired.'
+		});
+		mocks.googleLogin.mockRejectedValue(apiError);
+
+		await expect(googleLogin({ googleTokenId: 'google-token' })).rejects.toBe(apiError);
+	});
+
+	it('surfaces the network message when Google login fails with a plain Error', async () => {
+		mocks.getMe.mockResolvedValue(null);
+		const { googleLogin } = await importAuth();
+		mocks.googleLogin.mockRejectedValue(new Error('Network request failed'));
+
+		await expect(googleLogin({ googleTokenId: 'google-token' })).rejects.toThrow(
+			'Network request failed'
+		);
+	});
+
+	it('passes the OAuth callback payload through to the API', async () => {
+		mocks.getMe.mockResolvedValue(null);
+		const { googleLogin } = await importAuth();
+		mocks.googleLogin.mockResolvedValue({ user, token: 'session-token', isNewUser: false });
+
+		const payload = {
+			googleCode: 'oauth-code',
+			redirectUri: 'http://localhost:5173/auth/callback',
+			oauthState: 'signed-state'
+		};
+		await googleLogin(payload);
+
+		expect(mocks.googleLogin).toHaveBeenCalledWith(payload);
 	});
 });

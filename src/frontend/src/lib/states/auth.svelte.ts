@@ -4,6 +4,7 @@ import type { AuthUser } from '$lib/types';
 import { auth } from '$lib/firebase';
 import { signInWithCustomToken, signOut } from 'firebase/auth';
 import { resetAgentState } from '$lib/states/agent.svelte';
+import { logTiming, now } from '$lib/perf/auth-timing';
 
 export type { AuthUser }; // Re-export AuthUser for other modules
 
@@ -165,12 +166,16 @@ export async function loadUserFromStorage() {
 async function signInToFirebase(_sessionToken: string) {
 	try {
 		console.log('[Firebase] Requesting custom token from backend...');
+		const tokenRequestStart = now();
 		const response = await apiClient.getFirebaseToken(); // API client will use the sessionToken
+		logTiming('/auth/firebase-token', tokenRequestStart);
 		const firebaseToken = response.firebaseToken;
 
 		if (firebaseToken) {
 			console.log('[Firebase] Signing in with custom token...');
+			const signInStart = now();
 			const userCredential = await signInWithCustomToken(auth, firebaseToken);
+			logTiming('signInWithCustomToken', signInStart);
 			console.log('[Firebase] Silent sign-in successful. User is authenticated.', {
 				uid: userCredential.user.uid,
 				email: userCredential.user.email
@@ -187,15 +192,19 @@ async function signInToFirebase(_sessionToken: string) {
 
 // Logout function
 export async function logout() {
-	if (browser) {
-		window.google?.accounts?.id?.disableAutoSelect();
-	}
 	await updateAuthData(null, null);
 }
 
 // Define types for Google Sign-In Flow
 interface GoogleLoginPayload {
-	googleTokenId: string;
+	/** Legacy GIS credential. Kept optional for compatibility. */
+	googleTokenId?: string;
+	/** Server-side OAuth callback code. */
+	googleCode?: string;
+	/** Redirect URI registered with Google and sent to the backend. */
+	redirectUri?: string;
+	/** Signed OAuth state returned by the backend. */
+	oauthState?: string;
 	userTypeForNewUser?: 'customer' | 'expert' | 'supplier';
 }
 interface GoogleAuthResponse {
@@ -267,9 +276,13 @@ export async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAu
 	authState.isLoading = true;
 	authState.error = null;
 	try {
+		const requestStart = now();
 		const response = await apiClient.googleLogin(payload);
+		logTiming('/auth/google', requestStart);
 		if (response.user && response.token) {
+			const updateAuthStart = now();
 			await updateAuthData(response.token, response.user);
+			logTiming('updateAuthData', updateAuthStart);
 			return response; // Return the full response including isNewUser
 		} else {
 			throw new Error('Google Sign-In response was incomplete.');
@@ -282,6 +295,9 @@ export async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAu
 			errorMessage = err.message;
 		}
 		await updateAuthData(null, null, errorMessage);
+		if (err instanceof ApiError) {
+			throw err;
+		}
 		throw new Error(errorMessage);
 	}
 }

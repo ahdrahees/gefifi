@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
@@ -19,7 +20,6 @@
 	} from '@moduix/svelte-tailwind/field';
 	import { Input } from '@moduix/svelte-tailwind/input';
 	import { Separator } from '@moduix/svelte-tailwind/separator';
-	import { Spinner } from '@moduix/svelte-tailwind/spinner';
 	import {
 		ArrowLeftIcon,
 		TruckIcon,
@@ -27,15 +27,17 @@
 		WarningCircleIcon,
 		WrenchIcon
 	} from 'phosphor-svelte';
+	import { API_BASE_URL } from '$lib/config';
 	import Logo from '$lib/shell/Logo.svelte';
-	import { authState, googleLogin, sendOtp, verifyOtp } from '$lib/states/auth.svelte';
-	import { ApiError } from '$lib/api';
+	import { authState, sendOtp, verifyOtp } from '$lib/states/auth.svelte';
+	import {
+		beginAuthTransition,
+		endAuthTransition,
+		failAuthTransition
+	} from '$lib/states/auth-transition.svelte';
 
 	type UserRole = 'customer' | 'expert' | 'supplier';
-	type GoogleStatus = 'loading' | 'ready' | 'unavailable';
 
-	// Get Google Client ID from environment variables
-	const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 	const homePath = resolve('/home');
 
 	const roleOptions = [
@@ -56,11 +58,18 @@
 	let isVerifying = $state(false);
 	const isLoading = $derived(isSending || isVerifying);
 	let errorMessage = $state<string | null>(null);
-	let googleIsLoading = $state(false);
-	let googleStatus = $state<GoogleStatus>(GOOGLE_CLIENT_ID ? 'loading' : 'unavailable');
 	// Set once the user starts a sign-in. The redirect effect must not race the
 	// new-user hop to /auth/complete-profile.
 	let authFlowStarted = $state(false);
+	let authLoaderQaTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const googleStartHref = $derived(
+		browser
+			? `${API_BASE_URL}/api/auth/google/start?role=${selectedRole}&redirect_uri=${encodeURIComponent(
+					`${window.location.origin}/auth/callback`
+				)}`
+			: '#'
+	);
 
 	// Sanitize phone number and OTP inputs before the bound value updates.
 	// Mutating the DOM value in the capture phase means Ark's input handler
@@ -169,37 +178,6 @@
 
 	// --- Google Sign-In Functions ---
 
-	// This function will be called by the Google library after a successful sign-in
-	async function handleGoogleCredentialResponse(response: any) {
-		authFlowStarted = true;
-		googleIsLoading = true;
-		errorMessage = null;
-		try {
-			const result = await googleLogin({
-				googleTokenId: response.credential,
-				userTypeForNewUser: selectedRole
-			});
-			if (result.isNewUser) {
-				goto(resolve('/auth/complete-profile'), { replaceState: true });
-			} else {
-				goto(resolve('/home'), { replaceState: true });
-			}
-		} catch (error: unknown) {
-			console.error('Google Sign-In Error:', error);
-			if (error instanceof ApiError && error.status === 400) {
-				errorMessage =
-					error.data?.message ||
-					'This Google account is not yet registered. Please register first.';
-			} else if (error instanceof ApiError) {
-				errorMessage = error.data?.message || 'An error occurred during Google Sign-In.';
-			} else {
-				errorMessage = 'An unexpected error occurred.';
-			}
-		} finally {
-			googleIsLoading = false;
-		}
-	}
-
 	// An already-signed-in visitor goes straight to the workspace. Once a
 	// sign-in starts, the handler owns the destination because a new user must
 	// finish their profile first.
@@ -209,59 +187,30 @@
 		}
 	});
 
-	// Initialize Google Sign-In on mount.
 	onMount(() => {
-		// Initialize Google Sign-In. The GSI script is loaded async in
-		// app.html, so wait briefly for it instead of failing on first mount.
-		async function initializeGoogleSignIn() {
-			if (!GOOGLE_CLIENT_ID) {
-				console.error('Google Client ID is not configured.');
-				googleStatus = 'unavailable';
-				return;
-			}
-			for (let attempt = 0; attempt < 50 && !window.google?.accounts?.id; attempt++) {
-				await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-			}
-			if (!window.google?.accounts?.id) {
-				console.error('Google Sign-In script did not load.');
-				googleStatus = 'unavailable';
-				return;
-			}
-
-			try {
-				window.google.accounts.id.initialize({
-					client_id: GOOGLE_CLIENT_ID,
-					callback: handleGoogleCredentialResponse
-				});
-				const googleButtonElement = document.getElementById('google-signin-button');
-				if (!googleButtonElement) {
-					googleStatus = 'unavailable';
-					return;
-				}
-				const width = Math.min(
-					400,
-					Math.max(200, Math.floor(googleButtonElement.clientWidth || 320))
-				);
-				window.google.accounts.id.renderButton(googleButtonElement, {
-					theme: 'outline',
-					size: 'large',
-					type: 'standard',
-					text: 'signin_with',
-					shape: 'rectangular',
-					logo_alignment: 'left',
-					width
-				});
-				googleStatus = 'ready';
-			} catch (error) {
-				console.error('Google Sign-In failed to initialize:', error);
-				googleStatus = 'unavailable';
-			}
+		// Dev-only preview of the global auth loader: /auth/login?authLoader=1.
+		if (
+			import.meta.env.DEV &&
+			new URLSearchParams(window.location.search).get('authLoader') === '1'
+		) {
+			beginAuthTransition({
+				label: 'Signing you in…',
+				detail: 'Verifying your Google account · preparing your workspace'
+			});
+			authLoaderQaTimer = setTimeout(() => {
+				authLoaderQaTimer = null;
+				endAuthTransition();
+			}, 2400);
 		}
-		void initializeGoogleSignIn();
 
 		return () => {
 			if (timerInterval) {
 				clearInterval(timerInterval);
+			}
+			if (authLoaderQaTimer) {
+				clearTimeout(authLoaderQaTimer);
+				authLoaderQaTimer = null;
+				failAuthTransition();
 			}
 		};
 	});
@@ -324,7 +273,7 @@
 									size="sm"
 									class="btn-secondary shrink-0"
 									onclick={handleChangeNumber}
-									disabled={isLoading || googleIsLoading}
+									disabled={isLoading}
 								>
 									Change
 								</Button>
@@ -344,7 +293,7 @@
 									autocomplete="one-time-code"
 									placeholder="000000"
 									class="text-center font-mono text-base tracking-[0.4em]"
-									disabled={isLoading || googleIsLoading}
+									disabled={isLoading}
 								/>
 								<FieldHelperText>
 									Enter the 6-digit code we sent by SMS. Codes expire quickly.
@@ -358,7 +307,7 @@
 									size="xs"
 									class="body-sm px-0"
 									onclick={handleSendOtp}
-									disabled={cooldownSeconds > 0 || isLoading || googleIsLoading}
+									disabled={cooldownSeconds > 0 || isLoading}
 								>
 									{isSending
 										? 'Sending code…'
@@ -382,7 +331,7 @@
 												: ''}"
 											aria-pressed={selectedRole === option.value}
 											onclick={() => (selectedRole = option.value)}
-											disabled={isLoading || googleIsLoading}
+											disabled={isLoading}
 										>
 											<option.Icon class="hidden sm:block" aria-hidden="true" />
 											<span class="body-sm-strong">{option.label}</span>
@@ -407,9 +356,8 @@
 									autocomplete="tel"
 									placeholder="e.g. +919999999999"
 									class="font-mono"
-									disabled={isLoading || googleIsLoading}
+									disabled={isLoading}
 								/>
-								<FieldHelperText>Include the country code, e.g. +919999999999.</FieldHelperText>
 							</Field>
 						</div>
 					{/if}
@@ -420,9 +368,7 @@
 						class="w-full"
 						loading={otpSent ? isVerifying : isSending}
 						loadingText={otpSent ? 'Verifying…' : 'Sending code…'}
-						disabled={otpSent
-							? isLoading || !otpCode || googleIsLoading
-							: isLoading || !phoneNumber || googleIsLoading}
+						disabled={otpSent ? isLoading || !otpCode : isLoading || !phoneNumber}
 					>
 						{otpSent ? 'Verify and sign in' : 'Send verification code'}
 					</Button>
@@ -434,27 +380,39 @@
 					<Separator class="flex-1" />
 				</div>
 
-				<div class="relative">
-					<div
-						id="google-signin-button"
-						class={googleStatus === 'unavailable'
-							? 'hidden'
-							: 'flex min-h-10 w-full justify-center overflow-hidden [&_iframe]:max-w-full'}
-					></div>
-					{#if googleStatus === 'loading'}
-						<div
-							class="border-hairline bg-surface absolute inset-0 flex items-center justify-center gap-2 rounded-md border px-2"
-						>
-							<Spinner size="sm" />
-							<span class="caption text-muted-foreground">Connecting to Google…</span>
-						</div>
-					{/if}
-				</div>
-				{#if googleStatus === 'unavailable'}
-					<p class="caption text-muted-foreground text-center">
-						Google sign-in is unavailable right now. Use your phone number instead.
-					</p>
-				{/if}
+				<a
+					href={googleStartHref}
+					rel="external"
+					class={[
+						'border-hairline bg-surface text-ink hover:bg-surface-subtle focus-visible:outline-mint inline-flex h-10 w-full items-center justify-center gap-3 rounded-md border text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2',
+						isLoading ? 'pointer-events-none opacity-60' : ''
+					]}
+					aria-disabled={isLoading}
+					tabindex={isLoading ? -1 : undefined}
+					onclick={(event) => {
+						if (isLoading) event.preventDefault();
+					}}
+				>
+					<svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+						<path
+							fill="#4285F4"
+							d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82Z"
+						/>
+						<path
+							fill="#34A853"
+							d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A12 12 0 0 0 12 24Z"
+						/>
+						<path
+							fill="#FBBC05"
+							d="M5.27 14.29A7.2 7.2 0 0 1 4.89 12c0-.8.14-1.57.38-2.29V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.98-3.09Z"
+						/>
+						<path
+							fill="#EA4335"
+							d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.98 3.09C6.22 6.86 8.87 4.75 12 4.75Z"
+						/>
+					</svg>
+					<span>Continue with Google</span>
+				</a>
 			</CardBody>
 		</Card>
 
