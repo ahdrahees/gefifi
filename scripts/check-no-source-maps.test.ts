@@ -105,6 +105,18 @@ describe('check-no-source-maps', () => {
 		expect(result.stderr).toContain('app.js: sourceMappingURL reference');
 	});
 
+	it('fails on inline data: source maps', async () => {
+		const cwd = await createFixture({
+			'_app/immutable/app.js':
+				'console.log("clean");\n//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozfQ==\n'
+		});
+
+		const result = await runGuard(cwd);
+
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain('app.js: sourceMappingURL reference');
+	});
+
 	it('fails on sourceMappingURL references in CommonJS', async () => {
 		const cwd = await createFixture({
 			'_app/immutable/worker.cjs': 'module.exports = {};\n//# sourceMappingURL=worker.cjs.map\n'
