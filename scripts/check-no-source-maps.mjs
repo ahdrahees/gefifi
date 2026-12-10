@@ -59,7 +59,7 @@ for (const file of files) {
 	}
 
 	// Only text assets can carry a sourceMappingURL comment.
-	if (['.js', '.mjs', '.css', '.html'].includes(extension)) {
+	if (['.js', '.mjs', '.cjs', '.css', '.html'].includes(extension)) {
 		const contents = await readFile(file, 'utf8');
 		if (SOURCE_MAP_REFERENCE.test(contents)) {
 			problems.push(`${path}: sourceMappingURL reference`);
