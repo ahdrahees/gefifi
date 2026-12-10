@@ -13,10 +13,29 @@ import dotenv from 'dotenv';
 import { Firestore } from '@google-cloud/firestore';
 import jwt from 'jsonwebtoken';
 
+import {
+	extraApprovals,
+	extraChats,
+	extraContracts,
+	extraMaterialRequests,
+	extraMessages,
+	extraQuotes,
+	extraUsers,
+	extraWorkRequests
+} from './seed-local-extra';
+
 dotenv.config({ path: path.resolve(import.meta.dir, '../.env') });
 
 const projectId = process.env.FIREBASE_PROJECT_ID || 'gefifi-demo-app';
 process.env.FIRESTORE_EMULATOR_HOST ||= '127.0.0.1:8080';
+
+const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST;
+if (!emulatorHost || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(emulatorHost.trim())) {
+	throw new Error(
+		'Refusing to seed a non-local Firestore. Set FIRESTORE_EMULATOR_HOST to the local emulator (127.0.0.1:8080).'
+	);
+}
+console.log(`Seeding local Firestore emulator at ${emulatorHost.trim()} (project ${projectId}).`);
 
 const db = new Firestore({
 	projectId,
@@ -688,6 +707,14 @@ const messages: Record<string, Array<Record<string, unknown>>> = {
 	]
 };
 
+const usersAll = [...users, ...extraUsers];
+const workRequestsAll = [...workRequests, ...extraWorkRequests];
+const materialRequestsAll = [...materialRequests, ...extraMaterialRequests];
+const quotesAll = [...quotes, ...extraQuotes];
+const contractsAll = [...contracts, ...extraContracts];
+const chatsAll = [...chats, ...extraChats];
+const messagesAll = { ...messages, ...extraMessages };
+
 const allCollections = [
 	'users',
 	'workRequests',
@@ -695,7 +722,8 @@ const allCollections = [
 	'contracts',
 	'quotes',
 	'chats',
-	'agentApprovals'
+	'agentApprovals',
+	'otpSessions'
 ];
 
 await Promise.all(
@@ -705,17 +733,18 @@ await Promise.all(
 	})
 );
 
-for (const user of users) await db.collection('users').doc(user.id).set(user);
-for (const request of workRequests)
+for (const user of usersAll) await db.collection('users').doc(user.id).set(user);
+for (const request of workRequestsAll)
 	await db.collection('workRequests').doc(request.id).set(request);
-for (const request of materialRequests) {
+for (const request of materialRequestsAll) {
 	await db.collection('materialRequests').doc(request.id).set(request);
 }
-for (const quote of quotes) await db.collection('quotes').doc(quote.id).set(quote);
-for (const contract of contracts) await db.collection('contracts').doc(contract.id).set(contract);
-for (const chat of chats) {
+for (const quote of quotesAll) await db.collection('quotes').doc(quote.id).set(quote);
+for (const contract of contractsAll)
+	await db.collection('contracts').doc(contract.id).set(contract);
+for (const chat of chatsAll) {
 	await db.collection('chats').doc(chat.id).set(chat);
-	for (const message of messages[chat.id] ?? []) {
+	for (const message of messagesAll[chat.id] ?? []) {
 		await db
 			.collection('chats')
 			.doc(chat.id)
@@ -724,11 +753,14 @@ for (const chat of chats) {
 			.set(message);
 	}
 }
+for (const approval of extraApprovals) {
+	await db.collection('agentApprovals').doc(approval.id).set(approval);
+}
 
 const secret = process.env.JWT_SECRET;
 if (!secret) throw new Error('JWT_SECRET is missing from backend/.env');
 
-const tokenFor = (user: (typeof users)[number]) => ({
+const tokenFor = (user: (typeof usersAll)[number]) => ({
 	token: jwt.sign(
 		{
 			id: user.id,
@@ -743,16 +775,30 @@ const tokenFor = (user: (typeof users)[number]) => ({
 });
 
 const userById = (id: string) => {
-	const user = users.find((candidate) => candidate.id === id);
+	const user = usersAll.find((candidate) => candidate.id === id);
 	if (!user) throw new Error(`Seed user not found: ${id}`);
 	return user;
 };
 
+const primaryUsers = {
+	customer: userById('local-customer'),
+	newCustomer: userById('local-new-customer'),
+	expert: userById('local-expert'),
+	supplier: userById('local-supplier'),
+	customer2: userById('local-customer-vikram'),
+	customer3: userById('local-customer-priya'),
+	expert2: userById('local-expert-2'),
+	expert3: userById('local-expert-suresh'),
+	expert4: userById('local-expert-kiran'),
+	supplier2: userById('local-supplier-2'),
+	supplier3: userById('local-supplier-buildmart'),
+	incomplete: userById('local-customer-incomplete'),
+	inactiveExpert: userById('local-expert-inactive')
+};
+
 const tokens = {
-	customer: tokenFor(userById('local-customer')),
-	newCustomer: tokenFor(userById('local-new-customer')),
-	expert: tokenFor(userById('local-expert')),
-	supplier: tokenFor(userById('local-supplier'))
+	...Object.fromEntries(Object.entries(primaryUsers).map(([key, user]) => [key, tokenFor(user)])),
+	byId: Object.fromEntries(usersAll.map((user) => [user.id, tokenFor(user)]))
 };
 
 const repoRoot = path.resolve(import.meta.dir, '../..');
@@ -760,8 +806,12 @@ const tokenPath = path.join(repoRoot, '.tmp/local-tokens.json');
 mkdirSync(path.dirname(tokenPath), { recursive: true });
 writeFileSync(tokenPath, JSON.stringify(tokens, null, 2));
 
+const messageCount = Object.values(messagesAll).reduce((count, list) => count + list.length, 0);
 console.log(
-	`Seeded ${users.length} users, ${workRequests.length} work requests, ${materialRequests.length} material requests, ${quotes.length} quotes, ${contracts.length} contracts, ${chats.length} chats.`
+	`Seeded ${usersAll.length} users, ${workRequestsAll.length} work requests, ${materialRequestsAll.length} material requests, ${quotesAll.length} quotes, ${contractsAll.length} contracts, ${chatsAll.length} chats, ${messageCount} messages, ${extraApprovals.length} approvals.`
+);
+console.log(
+	`Token keys: ${Object.keys(primaryUsers).join(', ')}; plus byId for ${usersAll.length} users.`
 );
 console.log(`Local tokens written to ${tokenPath}`);
 process.exit(0);

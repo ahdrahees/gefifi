@@ -46,21 +46,55 @@ cd backend
 FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 bun scripts/seed-local.ts
 ```
 
-This clears the local collections first, seeds deterministic users, requests,
-quotes, contracts, chats, and messages, then writes local JWTs to:
+The seed refuses to run unless `FIRESTORE_EMULATOR_HOST` is `127.0.0.1` or
+`localhost`. It clears `users`, `workRequests`, `materialRequests`, `quotes`,
+`contracts`, `chats` (+ messages), `agentApprovals`, and `otpSessions`, then
+writes local JWTs to:
 
 `../.tmp/local-tokens.json`
 
 Re-run this script at any time to reset the dataset. It never writes production
 data.
 
+Seeded coverage:
+
+| Collection        | Count | States covered                                                                                                  |
+| ----------------- | ----: | --------------------------------------------------------------------------------------------------------------- |
+| Users             |    35 | Customers, experts, suppliers; active, inactive, and one incomplete profile                                     |
+| Work requests     |    30 | open, in_discussion, awaiting_quotes, contracted, in_progress, completed, cancelled, closed, disputed, expired  |
+| Material requests |    24 | open, quoting, ordered, contracted, completed, cancelled, expired                                               |
+| Quotes            |    71 | draft, submitted, under_review, accepted, rejected, expired, revised (with parent quote)                        |
+| Contracts         |    25 | draft, revision_requested, awaiting_signatures, signed, in_progress, completed, disputed, cancelled, terminated |
+| Chats             |    19 | text, quote cards, file attachments, image messages                                                             |
+| Messages          |    69 | Realistic back-and-forth with quote/file/image variants                                                         |
+| Agent approvals   |     8 | claimed, completed, and a stale claim                                                                           |
+
+The data includes long titles/locations, empty quote lists, linked work/material
+requests, invited/interested experts and suppliers, external placeholder photos
+and avatars (may not load offline), and request/quote/contract totals that are
+internally consistent.
+
 Seeded users:
 
-| Key        | User         | Role     |
-| ---------- | ------------ | -------- |
-| `customer` | Ravi Menon   | Customer |
-| `expert`   | Ganesh Kumar | Expert   |
-| `supplier` | ARK Flooring | Supplier |
+| Key              | User            | Role     | Use case                      |
+| ---------------- | --------------- | -------- | ----------------------------- |
+| `customer`       | Ravi Menon      | Customer | Busy home, requests, chats    |
+| `newCustomer`    | Anita Shah      | Customer | Empty-state home              |
+| `customer2`      | Vikram Shetty   | Customer | HSR requests and contracts    |
+| `customer3`      | Priya Nair      | Customer | Jayanagar requests and quotes |
+| `incomplete`     | No profile yet  | Customer | Incomplete-profile states     |
+| `expert`         | Ganesh Kumar    | Expert   | Waterproofing opportunities   |
+| `expert2`        | Meera Rao       | Expert   | Plumbing opportunities        |
+| `expert3`        | Suresh Gowda    | Expert   | Plumbing and renovation       |
+| `expert4`        | Kiran Raj       | Expert   | Waterproofing and renovation  |
+| `supplier`       | ARK Flooring    | Supplier | Tiles and flooring            |
+| `supplier2`      | Naseem Traders  | Supplier | Cement, steel, electricals    |
+| `supplier3`      | BuildMart       | Supplier | Cement and steel              |
+| `inactiveExpert` | Inactive Expert | Expert   | Inactive-account edge cases   |
+| `byId`           | All 35 users    | Any      | `tokens.byId['<user-id>']`    |
+
+`newCustomer`, `incomplete`, and `inactiveExpert` are edge-case accounts; use
+them to verify empty, incomplete, and inactive states.
 
 ## 3. Start the local backend
 
@@ -116,26 +150,53 @@ If the 8444 proxy points at 5173, open `https://<qa-host>:8444`.
 Read `.tmp/local-tokens.json` and set the token for the role you want:
 
 ```js
-const tokens = {
-	/* contents of .tmp/local-tokens.json */
-};
+const tokens = {/* contents of .tmp/local-tokens.json */};
 localStorage.setItem('authToken', tokens.customer.token);
 localStorage.setItem('authUser', JSON.stringify(tokens.customer.user));
 location.href = '/home';
 ```
 
-Use `tokens.supplier` or `tokens.expert` for the other roles. Reload after
-switching. These are local JWTs signed with the local backend secret; they are
-not production credentials.
+Keys: `customer`, `newCustomer`, `customer2`, `customer3`, `incomplete`,
+`expert`, `expert2`, `expert3`, `expert4`, `supplier`, `supplier2`,
+`supplier3`, `inactiveExpert`.
+
+Any seeded user is also available by id:
+
+```js
+const user = tokens.byId['local-expert-suresh'];
+localStorage.setItem('authToken', user.token);
+localStorage.setItem('authUser', JSON.stringify(user.user));
+location.href = '/home';
+```
+
+Reload after switching. These are local JWTs signed with the local backend
+secret; they are not production credentials. The `inactiveExpert` token is
+intentionally rejected or limited by role checks.
 
 ## What to test
 
-- Customer home: seeded requests, quotes, contracts, chats.
-- Supplier home: material opportunities and supplier-side contracts.
-- Expert home: work opportunities.
+- Customer home: busy `customer` vs empty `newCustomer`; requests, quotes,
+  contracts, chats, and the work queue.
+- Requests tabs: Active, Quotes, Contracted, Completed, All, with each seeded
+  request status represented.
+- Quote comparison: draft, submitted, under review, accepted, rejected,
+  expired, and revised (parent quote).
+- Contracts: draft, revision requested, awaiting signatures, signed, in
+  progress, completed, disputed, cancelled, terminated; signatures and
+  revision comments.
+- Chats: text, quote cards, file attachments, and image messages.
+- Material requests: open, quoting, ordered, contracted, completed, cancelled,
+  expired; linked work requests and attachments.
+- Find professionals: active experts and suppliers across categories; inactive
+  and incomplete profiles.
+- Agent approvals: claimed, completed, and stale-claim states; confirm/discard
+  writes to the emulator only.
 - Ask Gefifi: status questions, tool activity, streaming responses.
-- Approval card: draft, review payload, confirm/discard. Confirm writes to the
-  emulator only.
+- Auth loader: `/auth/login?authLoader=1` (dev only) previews the live overlay;
+  real Google sign-in shows it after the credential callback. Check
+  `[auth timing]` in the console.
+- App shell: long pages scroll (`/requests/new`), the profile menu has padding,
+  and the command palette fits at 390/360.
 - Request bridge: `/requests/<id>?type=work|material` redirects to the legacy
   detail route until Slice 2 replaces it.
 
