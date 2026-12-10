@@ -192,8 +192,8 @@
 				{/snippet}
 			</MenuTrigger>
 			<MenuPositioner>
-				<MenuContent class="min-w-56">
-					<MenuViewport>
+				<MenuContent class="min-w-56 py-0">
+					<MenuViewport class="p-1">
 						<MenuItem value="profile">
 							{#snippet asChild(itemProps)}
 								<a
