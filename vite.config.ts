@@ -10,6 +10,9 @@ export default defineConfig({
 		watch: { ignored: ['**/.tmp/**'] }
 	},
 	build: {
+		// The build/ directory is served verbatim in production. Never emit
+		// source maps; scripts/check-no-source-maps.mjs fails the build if this
+		// regresses.
 		sourcemap: false
 	},
 	test: {
