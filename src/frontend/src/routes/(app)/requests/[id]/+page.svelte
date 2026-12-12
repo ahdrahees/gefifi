@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -226,6 +226,7 @@
 	let acceptQuoteId = $state<string | null>(null);
 	let isAccepting = $state(false);
 	let acceptError = $state('');
+	let isExpressingInterest = $state(false);
 	let statusAction = $state<StatusAction | null>(null);
 	let statusDialogOpen = $state(false);
 	let statusUpdating = $state(false);
@@ -322,7 +323,7 @@
 				if (['open', 'quoting', 'contracted'].includes(status)) {
 					add({
 						value: 'cancelled',
-						label: 'Cancel order',
+						label: 'Cancel request',
 						description: 'This closes the material request and stops further quotes or delivery.'
 					});
 				}
@@ -365,7 +366,7 @@
 			? workRequest?.location?.trim() || ''
 			: materialRequest?.deliveryLocation?.trim() || ''
 	);
-	const locationLabel = $derived(location || 'Location not set');
+
 
 	const pageTitle = $derived(
 		!id || !requestType || notFound
@@ -464,6 +465,24 @@
 		return [...(material.interestedSuppliers ?? []), ...(material.invitedSuppliers ?? [])].includes(
 			userId
 		);
+	});
+	function coarseLocation(value: string): string {
+		const trimmed = value.trim();
+		if (!trimmed) return '';
+		const parts = trimmed
+			.split(',')
+			.map((part) => part.trim())
+			.filter(Boolean);
+		return parts.length > 1 ? parts[parts.length - 1] : trimmed;
+	}
+
+	const locationLabel = $derived.by(() => {
+		if (!location) return 'Location not set';
+		// Providers who have not expressed interest get the area/city, not the
+		// full residential address. Customers and invited/interested providers
+		// continue to see the complete location.
+		if (isProvider && !providerIsInvited) return coarseLocation(location);
+		return location;
 	});
 	const requestAcceptsNewQuotes = $derived.by(() => {
 		if (!request || !requestType) return false;
@@ -654,9 +673,9 @@
 		return events.filter((event) => Boolean(event.at)).sort((a, b) => timeOf(b.at) - timeOf(a.at));
 	});
 
-	// The (app) layout only renders children once the session is restored, so
-	// afterNavigate is safe to use for the first request. Refetch when the id,
-	// type, or signed-in user changes, and ignore stale in-flight responses.
+	// The (app) layout only mounts children once the session is restored, so an
+	// effect covers direct loads. Refetch when the id, type, or signed-in user
+	// changes, and ignore stale in-flight responses.
 	let loadedKey = '';
 	let resolvingKey = '';
 
@@ -689,7 +708,7 @@
 		}
 	}
 
-	afterNavigate(() => {
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 		const requestId = page.params.id ?? '';
@@ -785,12 +804,12 @@
 	}
 
 	function displayName(user: AuthUser): string {
-		return (
-			user.profile?.fullName?.trim() ||
-			user.profile?.companyName?.trim() ||
-			user.email?.split('@')[0] ||
-			'Provider'
-		);
+		const company = user.profile?.companyName?.trim();
+		const fullName = user.profile?.fullName?.trim();
+		if (user.userType === 'supplier') {
+			return company || fullName || user.email?.split('@')[0] || 'Supplier';
+		}
+		return fullName || company || user.email?.split('@')[0] || 'Provider';
 	}
 
 	function initialsOf(name: string): string {
@@ -1349,7 +1368,22 @@
 			pruneCompareSelection();
 		} catch (error: unknown) {
 			if (sequence !== requestSequence) return;
-			quotesError = errorText(error, 'Could not load quotes for this request.');
+
+			// A provider who is not interested or has the wrong role cannot read
+			// the quote list. That is an expected read-only state, not a failed
+			// load; the header already explains how to become eligible.
+			const expectedProviderDenial =
+				isProvider &&
+				error instanceof ApiError &&
+				error.status === 403 &&
+				(!matchesProviderRole || !providerIsInvited);
+
+			if (expectedProviderDenial) {
+				quotes = [];
+				quotesError = '';
+			} else {
+				quotesError = errorText(error, 'Could not load quotes for this request.');
+			}
 		} finally {
 			if (sequence === requestSequence) isLoadingQuotes = false;
 		}
@@ -1423,6 +1457,54 @@
 	function retryQuotes(): void {
 		if (!id || !requestType) return;
 		void loadQuotes(id, requestType, requestSequence);
+	}
+
+	async function expressInterest(): Promise<void> {
+		const userId = authState.user?.id;
+		if (!request || !requestType || !userId || isExpressingInterest) return;
+		if (!matchesProviderRole || !requestAcceptsNewQuotes || providerIsInvited) return;
+
+		isExpressingInterest = true;
+		try {
+			const result = await apiClient.sendInterest({
+				targetUserId: request.customerId,
+				...(requestType === 'work'
+					? { workRequestId: request.id }
+					: { materialRequestId: request.id }),
+				predefinedMessageKey:
+					requestType === 'work'
+						? 'PROVIDER_INTEREST_IN_WORK_REQUEST'
+						: 'SUPPLIER_INTEREST_IN_MATERIAL_REQUEST'
+			});
+
+			if (requestType === 'work') {
+				request = {
+					...(request as WorkRequest),
+					interestedExperts: [...((request as WorkRequest).interestedExperts ?? []), userId]
+				} as WorkRequest;
+			} else {
+				request = {
+					...(request as MaterialRequest),
+					interestedSuppliers: [...((request as MaterialRequest).interestedSuppliers ?? []), userId]
+				} as MaterialRequest;
+			}
+
+			toast.success('Interest sent', {
+				description: 'The customer can now see your profile and reply in chat.'
+			});
+			if (result?.chatId) {
+				await goto(resolve(`/chat/${result.chatId}` as '/chat'));
+			}
+		} catch (error: unknown) {
+			toast.error('Could not express interest', {
+				description:
+					error instanceof Error && error.message
+						? error.message
+						: 'Please try again in a moment.'
+			});
+		} finally {
+			isExpressingInterest = false;
+		}
 	}
 
 	function openStatusAction(action: StatusAction): void {
@@ -1750,6 +1832,18 @@
 							{action.label}
 						</Button>
 					{/each}
+					{#if isProvider && matchesProviderRole && requestAcceptsNewQuotes && !providerIsInvited}
+						<Button
+							variant="outline"
+							class="btn-secondary"
+							onclick={expressInterest}
+							loading={isExpressingInterest}
+							loadingText="Sending…"
+						>
+							<PaperPlaneTiltIcon aria-hidden="true" />
+							Express interest
+						</Button>
+					{/if}
 					{#if isCustomer && status === 'open'}
 						<Button variant="outline" class="btn-secondary">
 							{#snippet asChild(props)}
@@ -1777,25 +1871,27 @@
 			size="sm"
 			variant="line"
 		>
-			<TabsList class="w-full overflow-x-auto">
+			<TabsList class="w-full gap-0 overflow-x-auto">
 				<TabsIndicator />
-				<TabsTrigger value="overview">Overview</TabsTrigger>
-				<TabsTrigger value="quotes">
+				<TabsTrigger value="overview" class="px-2">Overview</TabsTrigger>
+				<TabsTrigger value="quotes" class="px-2">
 					Quotes
 					{#if !isLoadingQuotes && !quotesError}
-						<Badge size="sm" variant="secondary">{quotes.length}</Badge>
+						<Badge size="sm" variant="secondary" class="hidden sm:inline-flex">{quotes.length}</Badge>
 					{/if}
 				</TabsTrigger>
 				{#if isCustomer}
-					<TabsTrigger value="interested">
+					<TabsTrigger value="interested" class="px-2">
 						Interested
 						{#if interestedIds.length > 0}
-							<Badge size="sm" variant="secondary">{interestedIds.length}</Badge>
+							<Badge size="sm" variant="secondary" class="hidden sm:inline-flex"
+								>{interestedIds.length}</Badge
+							>
 						{/if}
 					</TabsTrigger>
 				{/if}
-				<TabsTrigger value="contract">Contract</TabsTrigger>
-				<TabsTrigger value="activity">Activity</TabsTrigger>
+				<TabsTrigger value="contract" class="px-2">Contract</TabsTrigger>
+				<TabsTrigger value="activity" class="px-2">Activity</TabsTrigger>
 			</TabsList>
 
 			<TabsContent value="overview" class="pt-4">
@@ -1989,14 +2085,12 @@
 								<AlertTitle>Quote accepted</AlertTitle>
 								<AlertDescription>
 									{#if isCustomer}
-										{quoteProvider(acceptedQuote)} was selected for
-										{formatMoney(acceptedQuote.amount, acceptedQuote.currency)}. All other quotes
-										for this request were rejected, and the request is contracted.
+										{quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
+											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}. All other
+										quotes for this request were rejected, and the request is contracted.
 									{:else}
-										This request is contracted. {quoteProvider(acceptedQuote)} was selected for {formatMoney(
-											acceptedQuote.amount,
-											acceptedQuote.currency
-										)}.
+										This request is contracted. {quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
+											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}.
 									{/if}
 								</AlertDescription>
 							</AlertContent>
@@ -2052,8 +2146,76 @@
 						</div>
 					{/if}
 
-					<TableScrollArea>
-						<Table size="sm">
+					<div class="grid gap-3 sm:hidden">
+						{#each quotes as quote (quote.id)}
+							{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
+							{@const comparable = isComparableQuote(quote)}
+							<Card size="sm">
+								<CardBody class="flex flex-col gap-3">
+									<div class="flex items-start justify-between gap-3">
+										<div class="min-w-0">
+											<p class="body-sm-strong text-ink break-words">{quoteProvider(quote)}</p>
+											<p class="caption text-muted-foreground break-words">
+												{quote.title?.trim() || 'Quote'}
+											</p>
+										</div>
+										<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
+											{formatStatus(quote.status)}
+										</Badge>
+									</div>
+									<dl class="grid grid-cols-2 gap-x-3 gap-y-2">
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Amount</dt>
+											<dd class="data-value text-ink">
+												{formatMoney(quote.amount, quote.currency)}
+											</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Validity</dt>
+											<dd class="data-value text-ink">{quoteValidity(quote)}</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Version</dt>
+											<dd class="data-value text-ink">v{quote.version ?? 1}</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Submitted</dt>
+											<dd class="data-value text-ink">{formatDate(quote.submittedAt)}</dd>
+										</div>
+									</dl>
+									{#if isCustomer && !acceptedQuote}
+										<div class="flex items-center gap-2">
+											<Checkbox
+												size="sm"
+												checked={selectedForCompare.has(quote.id)}
+												disabled={!comparable || isCompareCheckboxDisabled(quote)}
+												onCheckedChange={(details) =>
+													toggleCompare(quote.id, details.checked === true)}
+												aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
+											/>
+											<span class="caption text-muted-foreground">Compare</span>
+										</div>
+										{#if reason}
+											<p class="caption text-muted-foreground">{reason}</p>
+										{:else}
+											<Button
+												size="sm"
+												class="self-start"
+												onclick={() => openAcceptDialog(quote)}
+											>
+												<CheckCircleIcon aria-hidden="true" />
+												Accept quote
+											</Button>
+										{/if}
+									{/if}
+								</CardBody>
+							</Card>
+						{/each}
+					</div>
+
+					<div class="hidden sm:block">
+						<TableScrollArea>
+							<Table size="sm">
 							<TableHeader>
 								<TableRow>
 									{#if isCustomer && !acceptedQuote}
@@ -2147,8 +2309,9 @@
 									</TableRow>
 								{/each}
 							</TableBody>
-						</Table>
-					</TableScrollArea>
+							</Table>
+						</TableScrollArea>
+					</div>
 					<p class="caption text-muted-foreground mt-2">
 						{#if isCustomer}
 							{#if acceptedQuote}
@@ -2386,74 +2549,6 @@
 							</DrawerPositioner>
 						</Drawer>
 
-						<Dialog bind:open={statusDialogOpen}>
-							<DialogBackdrop />
-							<DialogPositioner>
-								<DialogContent size="sm">
-									<DialogHeader>
-										<DialogTitle class="display-sm"
-											>{statusAction?.label ?? 'Update request'}</DialogTitle
-										>
-										<DialogCloseIcon />
-										<DialogDescription class="body-sm">
-											{statusAction?.description ?? 'Review this change before confirming.'}
-										</DialogDescription>
-									</DialogHeader>
-									<DialogBody class="space-y-3">
-										<Alert status={statusAction?.destructive ? 'warning' : 'info'}>
-											<AlertIndicator>
-												{#if statusAction?.destructive}
-													<WarningCircleIcon aria-hidden="true" />
-												{:else}
-													<CheckCircleIcon aria-hidden="true" />
-												{/if}
-											</AlertIndicator>
-											<AlertContent>
-												<AlertTitle>{title}</AlertTitle>
-												<AlertDescription>
-													{statusAction?.destructive
-														? 'This changes the request for everyone involved.'
-														: `The request will move to ${formatStatus(statusAction?.value ?? '')}.`}
-												</AlertDescription>
-											</AlertContent>
-										</Alert>
-										{#if statusError}
-											<Alert status="error">
-												<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
-												<AlertContent>
-													<AlertTitle>Could not update this request</AlertTitle>
-													<AlertDescription>{statusError}</AlertDescription>
-												</AlertContent>
-											</Alert>
-										{/if}
-									</DialogBody>
-									<DialogFooter>
-										<DialogCloseTrigger>
-											{#snippet asChild(props)}
-												<Button
-													{...props()}
-													variant="outline"
-													class="btn-secondary"
-													disabled={statusUpdating}
-												>
-													Cancel
-												</Button>
-											{/snippet}
-										</DialogCloseTrigger>
-										<Button
-											variant={statusAction?.destructive ? 'outline' : 'default'}
-											class={statusAction?.destructive ? 'text-danger-ink' : ''}
-											onclick={confirmStatusAction}
-											loading={statusUpdating}
-											loadingText="Updating"
-											disabled={!statusAction || statusUpdating}
-										>
-											{statusAction?.label ?? 'Confirm'}
-										</Button>
-									</DialogFooter>
-								</DialogContent>
-							</DialogPositioner>
-						</Dialog>
 
 						<Dialog bind:open={acceptDialogOpen}>
 							<DialogBackdrop />
@@ -3041,6 +3136,75 @@
 				{/if}
 			</TabsContent>
 		</Tabs>
+
+		<Dialog bind:open={statusDialogOpen}>
+			<DialogBackdrop />
+			<DialogPositioner>
+				<DialogContent size="sm">
+					<DialogHeader>
+						<DialogTitle class="display-sm"
+							>{statusAction?.label ?? 'Update request'}</DialogTitle
+						>
+						<DialogCloseIcon />
+						<DialogDescription class="body-sm">
+							{statusAction?.description ?? 'Review this change before confirming.'}
+						</DialogDescription>
+					</DialogHeader>
+					<DialogBody class="space-y-3">
+						<Alert status={statusAction?.destructive ? 'warning' : 'info'}>
+							<AlertIndicator>
+								{#if statusAction?.destructive}
+									<WarningCircleIcon aria-hidden="true" />
+								{:else}
+									<CheckCircleIcon aria-hidden="true" />
+								{/if}
+							</AlertIndicator>
+							<AlertContent>
+								<AlertTitle>{title}</AlertTitle>
+								<AlertDescription>
+									{statusAction?.destructive
+										? 'This changes the request for everyone involved.'
+										: `The request will move to ${formatStatus(statusAction?.value ?? '')}.`}
+								</AlertDescription>
+							</AlertContent>
+						</Alert>
+						{#if statusError}
+							<Alert status="error">
+								<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+								<AlertContent>
+									<AlertTitle>Could not update this request</AlertTitle>
+									<AlertDescription>{statusError}</AlertDescription>
+								</AlertContent>
+							</Alert>
+						{/if}
+					</DialogBody>
+					<DialogFooter>
+						<DialogCloseTrigger>
+							{#snippet asChild(props)}
+								<Button
+									{...props()}
+									variant="outline"
+									class="btn-secondary"
+									disabled={statusUpdating}
+								>
+									Cancel
+								</Button>
+							{/snippet}
+						</DialogCloseTrigger>
+						<Button
+							variant={statusAction?.destructive ? 'outline' : 'default'}
+							class={statusAction?.destructive ? 'text-danger-ink' : ''}
+							onclick={confirmStatusAction}
+							loading={statusUpdating}
+							loadingText="Updating"
+							disabled={!statusAction || statusUpdating}
+						>
+							{statusAction?.label ?? 'Confirm'}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</DialogPositioner>
+		</Dialog>
 	{:else}
 		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
 			<EmptyIcon class="text-muted-foreground bg-transparent p-0">
