@@ -12,17 +12,17 @@
 	<title>Chat · Gefifi</title>
 </svelte:head>
 
-<div class="flex h-[calc(100dvh-11rem)] min-h-0 lg:h-[calc(100dvh-8rem)] lg:min-h-[32rem]">
+<div class="flex h-[calc(100dvh-11rem)] min-h-0 w-full min-w-0 lg:h-[calc(100dvh-8rem)] lg:min-h-[32rem]">
 	<div
-		class="border-hairline bg-surface grid min-h-0 w-full flex-1 overflow-hidden rounded-lg border lg:grid-cols-[20rem_minmax(0,1fr)]"
+		class="border-hairline bg-surface grid min-h-0 w-full min-w-0 flex-1 overflow-hidden rounded-lg border lg:grid-cols-[20rem_minmax(0,1fr)]"
 	>
 		{#if isDesktop.current}
-			<div class="flex min-h-0">
+			<div class="flex min-h-0 min-w-0">
 				<ChatListPane activeChatId={chatId} class="w-full" />
 			</div>
 		{/if}
 
-		<div class="min-h-0">
+		<div class="min-h-0 min-w-0 overflow-hidden">
 			{#if chatId}
 				{#key chatId}
 					<ChatThread {chatId} />
