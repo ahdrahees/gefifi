@@ -97,7 +97,7 @@
 
 	let googleOAuthNonce = $state(browser ? createGoogleOAuthNonce() : '');
 	$effect(() => {
-		if (browser) storeGoogleOAuthNonce(googleOAuthNonce);
+		if (browser && googleOAuthNonce) storeGoogleOAuthNonce(googleOAuthNonce);
 	});
 
 	const googleStartHref = $derived(

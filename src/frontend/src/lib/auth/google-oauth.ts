@@ -3,7 +3,12 @@ import { randomId } from '$lib/utils/random-id';
 export const GOOGLE_OAUTH_NONCE_KEY = 'gefifi:google-oauth-nonce';
 
 export function createGoogleOAuthNonce(): string {
-	return randomId(true);
+	try {
+		return randomId(true);
+	} catch {
+		// No secure RNG: disable Google sign-in instead of crashing the page.
+		return '';
+	}
 }
 
 export function storeGoogleOAuthNonce(nonce: string): void {
