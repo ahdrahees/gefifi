@@ -1187,6 +1187,9 @@
 		chatMap.clear();
 		selectedForCompare.clear();
 		compareOpen = false;
+		statusDialogOpen = false;
+		statusAction = null;
+		statusError = '';
 		acceptDialogOpen = false;
 		acceptQuoteId = null;
 		isAccepting = false;
