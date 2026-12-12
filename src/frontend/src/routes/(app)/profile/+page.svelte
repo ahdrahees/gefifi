@@ -860,8 +860,8 @@
 						<PhoneIcon class="text-muted-foreground mt-0.5 shrink-0" size={16} aria-hidden="true" />
 						<p class="caption text-muted-foreground">
 							{#if emailLocked}
-								Your Google email and verified phone number are managed by your sign-in provider
-								and stay read-only here.
+								Your Google email is managed by your sign-in provider. A phone number added
+								during onboarding is a contact detail, not verified by Google.
 							{:else if phoneDisplay}
 								Your verified phone number stays read-only. Use the email field for an additional
 								contact.
