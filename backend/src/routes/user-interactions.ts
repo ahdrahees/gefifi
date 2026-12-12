@@ -155,9 +155,15 @@ router.post(
 
 			// A blank start on an existing conversation just opens it. Auto
 			// introductions are sent once, when the conversation is created;
-			// otherwise every visit would post another identical greeting.
+			// otherwise every visit would post another identical greeting. An
+			// existing but empty chat means a previous message write failed, so
+			// allow the retry to deliver it.
+			const existingMessages = existingChat
+				? await chatsDB.getAllFromSubcollection<Message>(existingChat.id, 'messages')
+				: [];
 			const shouldSendMessage =
 				hadExistingChat === false ||
+				existingMessages.length === 0 ||
 				(typeof customMessageFromBody === 'string' && customMessageFromBody.trim() !== '');
 
 			if (existingChat && sender && targetUser && shouldSendMessage) {
