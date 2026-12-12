@@ -42,6 +42,43 @@ describe('agent event merge', () => {
 		).toBe(true);
 	});
 
+	it('keeps an id-less approval and an id-less final text as separate events', () => {
+		updateSessionEventsState('session-1', {
+			...approvalEvent,
+			id: undefined
+		} as unknown as AgentEvent);
+		updateSessionEventsState('session-1', {
+			invocationId: 'inv-1',
+			author: 'customer_agent',
+			partial: false,
+			content: { parts: [{ text: 'Review the card and press Confirm.' }] }
+		} as unknown as AgentEvent);
+
+		const events = sessionEventsState['session-1'];
+		expect(events).toHaveLength(2);
+		expect(events[0].content?.parts?.some((part) => part.functionResponse)).toBe(true);
+		expect(events[1].content?.parts?.some((part) => part.text)).toBe(true);
+	});
+
+	it('merges an id-less final text into its id-less partial placeholder', () => {
+		updateSessionEventsState('session-1', {
+			invocationId: 'inv-1',
+			author: 'customer_agent',
+			partial: true,
+			content: { parts: [{ text: 'Review' }] }
+		} as unknown as AgentEvent);
+		updateSessionEventsState('session-1', {
+			invocationId: 'inv-1',
+			author: 'customer_agent',
+			partial: false,
+			content: { parts: [{ text: 'Review the card.' }] }
+		} as unknown as AgentEvent);
+
+		const events = sessionEventsState['session-1'];
+		expect(events).toHaveLength(1);
+		expect(events[0].content?.parts?.[0]?.text).toBe('Review the card.');
+	});
+
 	it('does not lose the approval response when streaming partial text', () => {
 		updateSessionEventsState('session-1', approvalEvent as unknown as AgentEvent);
 		updateSessionEventsState('session-1', {

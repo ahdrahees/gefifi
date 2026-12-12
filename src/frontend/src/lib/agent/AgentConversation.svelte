@@ -16,6 +16,7 @@
 	import AgentComposer from '$lib/agent/AgentComposer.svelte';
 	import AgentSessionList from '$lib/agent/AgentSessionList.svelte';
 	import AgentThread from '$lib/agent/AgentThread.svelte';
+	import { ApiError } from '$lib/api';
 	import { agentUi, closeAgent } from '$lib/agent/agentUi.svelte';
 	import type { AgentContext } from '$lib/agent/types';
 	import { fetchSession, newInlineChat, sendChat } from '$lib/services/agentChat';
@@ -90,6 +91,7 @@
 	let lastFetchedId: string | null = null;
 	let sending = $state(false);
 	let error = $state<{ sessionId: string | null; message: string } | null>(null);
+	let loadError = $state<{ sessionId: string; message: string } | null>(null);
 	let scrollEl = $state<HTMLDivElement | undefined>(undefined);
 
 	const isLoading = $derived(loadingId !== null && loadingId === activeSessionId);
@@ -99,23 +101,42 @@
 	const visibleError = $derived(
 		error && error.sessionId === activeSessionId ? error.message : null
 	);
+	const visibleLoadError = $derived(
+		loadError && loadError.sessionId === activeSessionId ? loadError.message : null
+	);
 
 	// Load the transcript once per session; never duplicate an in-flight request.
 	$effect(() => {
 		const id = activeSessionId;
 		const userId = authState.user?.id;
 
-		if (!id || !userId || !isValidSessionId(id)) return;
+		if (!id || !userId) return;
+		if (!isValidSessionId(id)) {
+			loadError = {
+				sessionId: id,
+				message:
+					'This session link is not valid. Start a new chat or open your history to pick a conversation.'
+			};
+			return;
+		}
 		if (lastFetchedId === id || sessionEventsState[id]) return;
 
 		let cancelled = false;
 		lastFetchedId = id;
 		loadingId = id;
+		loadError = null;
 
 		void fetchSession(userId, id)
 			.catch((cause) => {
 				if (cancelled) return;
 				lastFetchedId = null;
+				loadError = {
+					sessionId: id,
+					message:
+						cause instanceof ApiError && cause.status === 404
+							? 'This session no longer exists. It may have been deleted. Start a new chat or open your history.'
+							: 'This conversation could not be loaded. Check your connection and try again.'
+				};
 				console.error('[AgentConversation] Failed to fetch session:', cause);
 			})
 			.finally(() => {
@@ -251,6 +272,23 @@
 		{/if}
 	</div>
 
+	{#if visibleLoadError}
+		<div class="border-hairline border-t px-3 py-2">
+			<Alert status="error">
+				<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+				<AlertContent>
+					<AlertTitle>Session unavailable</AlertTitle>
+					<AlertDescription>{visibleLoadError}</AlertDescription>
+				</AlertContent>
+				<AlertActions class="mt-0 shrink-0">
+					<Button variant="outline" size="sm" class="btn-secondary" onclick={openHistory}>
+						Back to Ask Gefifi
+					</Button>
+				</AlertActions>
+			</Alert>
+		</div>
+	{/if}
+
 	{#if visibleError}
 		<div class="border-hairline border-t px-3 py-2">
 			<Alert status="error">
@@ -273,13 +311,15 @@
 		</div>
 	{/if}
 
-	<div class="border-hairline border-t px-3 py-3">
-		<AgentComposer
-			disabled={isBusy}
-			placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
-			{context}
-			dictationScope={activeSessionId ?? 'new-inline-chat'}
-			onsubmit={handleSend}
-		/>
-	</div>
+	{#if !visibleLoadError}
+		<div class="border-hairline border-t px-3 py-3">
+			<AgentComposer
+				disabled={isBusy}
+				placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
+				{context}
+				dictationScope={activeSessionId ?? 'new-inline-chat'}
+				onsubmit={handleSend}
+			/>
+		</div>
+	{/if}
 </div>
