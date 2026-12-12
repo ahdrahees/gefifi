@@ -675,7 +675,7 @@
 	});
 </script>
 
-<section class="bg-surface flex h-full min-h-0 flex-col overflow-hidden" aria-busy={isLoading}>
+<section class="bg-surface flex h-full min-h-0 min-w-0 flex-col overflow-hidden" aria-busy={isLoading}>
 	{#if isLoading}
 		<header class="border-hairline flex flex-none items-center gap-3 border-b p-2.5 sm:p-3">
 			<Skeleton class="size-9 shrink-0 rounded-full" />

@@ -437,7 +437,13 @@
 	<CardHeader class="flex flex-col gap-1">
 		<div class="flex w-full items-center justify-between gap-2">
 			<p class="eyebrow-mono">Agent draft</p>
-			<Badge variant="warning" class="shrink-0">Needs approval</Badge>
+			{#if done}
+				<Badge variant="success" class="shrink-0">Confirmed</Badge>
+			{:else if discarded}
+				<Badge variant="secondary" class="shrink-0">Discarded</Badge>
+			{:else}
+				<Badge variant="warning" class="shrink-0">Needs approval</Badge>
+			{/if}
 		</div>
 		<CardTitle class="display-sm text-ink w-full">{approval.title}</CardTitle>
 	</CardHeader>

@@ -3,6 +3,8 @@ import { chatsDB, contractsDB, materialRequestsDB, quotesDB, workRequestsDB } fr
 import { MaterialRequest, Contract, WorkRequest, Attachment, Quote } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import {
+	FileValidationError,
+	assertFileContentType,
 	extractMainBucketObjectPath,
 	getSignedAttachmentUrl,
 	uploadEntityAttachment
@@ -254,6 +256,8 @@ router.post(
 				});
 			}
 
+			for (const file of files) assertFileContentType(file);
+
 			// Upload files to GCS
 			const uploadPromises = files.map((file) =>
 				uploadEntityAttachment(file, entityType, entityId)
@@ -292,8 +296,11 @@ router.post(
 			console.error('Error uploading entity attachments:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
 
-			// Handle multer errors
-			if (errorMessage.includes('File type not allowed')) {
+			// Handle multer and content-validation errors
+			if (
+				error instanceof FileValidationError ||
+				errorMessage.includes('File type not allowed')
+			) {
 				return res.status(400).json({ message: errorMessage });
 			}
 			if (errorMessage.includes('File too large')) {

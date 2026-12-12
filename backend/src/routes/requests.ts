@@ -2,8 +2,16 @@ import { Router, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { MaterialRequest, WorkRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { canViewWorkRequest, checkAndExpireWorkRequests } from './work-requests';
-import { canViewMaterialRequest, checkAndExpireMaterialRequests } from './material-requests';
+import {
+	canViewWorkRequest,
+	checkAndExpireWorkRequests,
+	redactWorkRequestLocation
+} from './work-requests';
+import {
+	canViewMaterialRequest,
+	checkAndExpireMaterialRequests,
+	redactMaterialRequestLocation
+} from './material-requests';
 
 const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialRequests');
@@ -36,7 +44,9 @@ router.get('/requests/:id', authenticateToken, async (req: AuthenticatedRequest,
 					.json({ message: 'Forbidden. You do not have access to this work request.' });
 			}
 
-			return res.status(200).json({ type: 'work', request: current });
+			return res
+				.status(200)
+				.json({ type: 'work', request: redactWorkRequestLocation(current, user) });
 		}
 
 		const materialRequest = await materialRequestsDB.findById(requestId);
@@ -49,7 +59,10 @@ router.get('/requests/:id', authenticateToken, async (req: AuthenticatedRequest,
 					.json({ message: 'Forbidden. You do not have access to this material request.' });
 			}
 
-			return res.status(200).json({ type: 'material', request: current });
+			return res.status(200).json({
+				type: 'material',
+				request: redactMaterialRequestLocation(current, user)
+			});
 		}
 
 		return res.status(404).json({ message: 'Request not found.' });

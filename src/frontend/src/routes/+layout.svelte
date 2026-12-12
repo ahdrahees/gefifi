@@ -8,11 +8,13 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ModuixProvider } from '@moduix/svelte-tailwind/locale';
-	import { Spinner } from '@moduix/svelte-tailwind/spinner';
 	import { ToastToaster } from '@moduix/svelte-tailwind/toast';
+	import AuthLoadingOverlay from '$lib/auth/AuthLoadingOverlay.svelte';
 	import { initPwa } from '$lib/pwa';
 	import { authState } from '$lib/states/auth.svelte';
+	import { authTransition } from '$lib/states/auth-transition.svelte';
 	import { initTheme } from '$lib/theme/theme.svelte';
+	import Loader from '$lib/ui/Loader.svelte';
 
 	let { children } = $props();
 
@@ -48,15 +50,15 @@
 </script>
 
 <ModuixProvider locale="en-IN">
-	{#if showSplash}
-		<div class="bg-canvas grid min-h-dvh place-items-center">
-			<div class="text-muted-foreground flex items-center gap-3">
-				<Spinner size="sm" />
-				<span class="eyebrow-mono">Loading workspace</span>
+	<div inert={authTransition.active}>
+		{#if showSplash}
+			<div class="bg-canvas grid min-h-dvh place-items-center">
+				<Loader variant="section" label="Loading workspace" />
 			</div>
-		</div>
-	{:else}
-		{@render children()}
-	{/if}
+		{:else}
+			{@render children()}
+		{/if}
+	</div>
+	<AuthLoadingOverlay />
 	<ToastToaster />
 </ModuixProvider>

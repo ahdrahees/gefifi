@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -140,10 +140,10 @@
 	const hasAnyContracts = $derived(rows.length > 0);
 
 	let loadedUserId = '';
-	// The (app) layout renders children only after the session is restored, so
-	// afterNavigate covers the first load. Changing tabs also navigates, so the
-	// loaded-user guard stops those navigations from refetching.
-	afterNavigate(() => {
+	// The (app) layout mounts this page after the session is restored, so an
+	// effect covers direct loads. Changing tabs does not refetch because the
+	// loaded-user guard stays set.
+	$effect(() => {
 		const user = authState.user;
 		if (!user) {
 			loadedUserId = '';

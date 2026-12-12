@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { Contract, ContractComment, Attachment } from '../interfaces';
+import { Contract, ContractComment, Attachment, WorkRequest, MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { uploadEntityAttachment } from '../file-storage';
+import { FileValidationError, assertFileContentType, uploadEntityAttachment } from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
 import { attachmentUpload } from './shared/middleware';
 import crypto from 'crypto';
@@ -10,6 +10,8 @@ import crypto from 'crypto';
 // Initialize databases
 const contractsDB = new FirestoreCollection<Contract>('contracts');
 const usersDB = new FirestoreCollection('users');
+const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
+const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialRequests');
 
 const router = Router();
 
@@ -86,6 +88,7 @@ router.post(
             // --- Upload Attachments (if any) ---
             let attachments: any[] = [];
             if (files && files.length > 0) {
+                for (const file of files) assertFileContentType(file);
                 const uploadPromises = files.map((file) =>
                     uploadEntityAttachment(file, 'contracts', contractId)
                 );
@@ -162,8 +165,11 @@ router.post(
             console.error('Error adding contract comment:', error);
             const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
 
-            // Handle multer errors
-            if (errorMessage.includes('File type not allowed')) {
+            // Handle multer and content-validation errors
+            if (
+                error instanceof FileValidationError ||
+                errorMessage.includes('File type not allowed')
+            ) {
                 return res.status(400).json({ message: errorMessage });
             }
             if (errorMessage.includes('File too large')) {
@@ -343,6 +349,24 @@ router.put(
                 return res.status(500).json({ message: 'Failed to update the contract in the database.' });
             }
 
+            // Release the per-request award lock so a cancelled or terminated
+            // contract does not block a replacement draft.
+            if (['cancelled', 'terminated'].includes(newStatus)) {
+                const requestId = updatedContract.workRequestId || updatedContract.materialRequestId;
+                const requestCollection = updatedContract.workRequestId
+                    ? workRequestsDB
+                    : materialRequestsDB;
+                if (requestId) {
+                    // Compare and clear in one transaction so a replacement
+                    // award created concurrently is not overwritten.
+                    await requestCollection.updateIf(
+                        requestId,
+                        (current) => current.activeContractId === contractId,
+                        { activeContractId: null, updatedAt: now }
+                    );
+                }
+            }
+
             // --- Chat Notification Logic ---
             await sendSystemMessage(
                 updatedContract.customerId,
@@ -355,7 +379,9 @@ router.put(
         } catch (error: unknown) {
             console.error('Error updating contract status:', error);
             const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
-            res.status(500).json({ message: 'Failed to update contract status.', error: errorMessage });
+            res
+                .status(500)
+                .json({ message: 'Failed to update contract status.', error: errorMessage });
         }
     }
 );

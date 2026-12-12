@@ -16,6 +16,11 @@ export const attachmentUpload = multer({
             'image/png',
             'image/gif',
             'image/webp',
+            'image/heic',
+            'image/heif',
+            'image/avif',
+            'image/bmp',
+            'image/tiff',
             // Documents
             'application/pdf',
             'application/msword',
@@ -57,6 +62,11 @@ export const avatarUpload = multer({
             'image/png',
             'image/gif',
             'image/webp',
+            'image/heic',
+            'image/heif',
+            'image/avif',
+            'image/bmp',
+            'image/tiff',
             'image/svg+xml'
         ];
 
@@ -88,6 +98,11 @@ export const chatFileUpload = multer({
             'image/png',
             'image/gif',
             'image/webp',
+            'image/heic',
+            'image/heif',
+            'image/avif',
+            'image/bmp',
+            'image/tiff',
             // Documents
             'application/pdf',
             'application/msword',

@@ -4,12 +4,14 @@ import { agentApprovalsDB } from '../data';
 import { WorkRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
+import { isSelectedProvider } from './shared/provider-selection';
 import crypto from 'crypto';
 
 // Initialize databases
 const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 
 const router = Router();
+
 
 /** Statuses an expert may discover and express interest in without an invite. */
 export const WORK_DISCOVERY_STATUSES: readonly string[] = [
@@ -24,6 +26,17 @@ export const WORK_DISCOVERY_STATUSES: readonly string[] = [
  * quoting statuses; suppliers get read-only access to open work requests;
  * customers only see their own.
  */
+
+/** Providers who have not expressed interest only see a coarse location. */
+export function redactWorkRequestLocation(request: WorkRequest, user: JwtPayload): WorkRequest {
+	const canSeeExact =
+		request.customerId === user.id ||
+		Boolean(request.interestedExperts?.includes(user.id)) ||
+		Boolean(request.invitedExperts?.includes(user.id));
+	if (canSeeExact) return request;
+	return { ...request, location: 'Location shared after interest' };
+}
+
 export function canViewWorkRequest(
 	request: WorkRequest,
 	user: Pick<JwtPayload, 'id' | 'userType'>
@@ -103,7 +116,9 @@ router.get(
 				(a: WorkRequest, b: WorkRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(sortedWorkRequests);
+			res.status(200).json(
+				sortedWorkRequests.map((request) => redactWorkRequestLocation(request, user))
+			);
 		} catch (error: unknown) {
 			console.error('Error fetching work requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -137,6 +152,9 @@ router.post(
 			} = req.body;
 			if (!title || !description || !location) {
 				return res.status(400).json({ message: 'Title, description, and location are required.' });
+			}
+			if (typeof title !== 'string' || title.trim().length > 140) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
 			}
 
 			// Agent approval cards supply an idempotency key. A retry after a
@@ -189,7 +207,6 @@ router.post(
 				description,
 				images: images || [],
 				location,
-				expectedCost: expectedCost ?? 0,
 				timeline: timeline || '',
 				materialsSuggested: materialsSuggested || '',
 				status: 'open',
@@ -199,6 +216,9 @@ router.post(
 				interestedExperts: [],
 				invitedExperts: []
 			};
+			// A blank budget is "not set", not ₹0. Keep the field absent so the
+			// detail page renders its em dash instead of a misleading amount.
+			if (expectedCost !== undefined) newWorkRequest.expectedCost = expectedCost;
 			if (expirationDate) {
 				newWorkRequest.expirationDate = new Date(expirationDate).toISOString();
 			}
@@ -249,7 +269,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this work request.' });
 			}
 
-			res.status(200).json(workRequest);
+			res.status(200).json(redactWorkRequestLocation(workRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching work request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -299,6 +319,13 @@ router.put(
 				if (new Date(updateData.expirationDate).getTime() < todayStart.getTime()) {
 					return res.status(400).json({ message: 'Expiration date cannot be in the past.' });
 				}
+			}
+
+			if (
+				updateData.title !== undefined &&
+				(typeof updateData.title !== 'string' || updateData.title.trim().length > 140)
+			) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
 			}
 
 			// Validate and sanitize update data
@@ -360,6 +387,20 @@ router.put(
 			if (!status) {
 				return res.status(400).json({ message: 'Status is required.' });
 			}
+			const validStatuses = [
+				'open',
+				'in_discussion',
+				'awaiting_quotes',
+				'contracted',
+				'in_progress',
+				'completed',
+				'cancelled',
+				'disputed',
+				'closed'
+			];
+			if (typeof status !== 'string' || !validStatuses.includes(status)) {
+				return res.status(400).json({ message: 'Invalid status value.' });
+			}
 
 			const workRequest = await workRequestsDB.findById(workRequestId);
 			if (!workRequest) {
@@ -378,25 +419,35 @@ router.put(
 					.json({ message: 'You do not have permission to update this work request.' });
 			}
 
-			// Validate status transitions based on user role
-			const validStatuses = [
-				'open',
-				'in_discussion',
-				'awaiting_quotes',
-				'contracted',
-				'in_progress',
-				'completed',
-				'cancelled',
-				'disputed',
-				'closed'
-			];
-			if (!validStatuses.includes(status)) {
-				return res.status(400).json({ message: 'Invalid status value.' });
+			if (!isCustomer) {
+				const providerStatuses = ['in_progress', 'completed', 'disputed'];
+				if (!providerStatuses.includes(status)) {
+					return res
+						.status(403)
+						.json({
+							message: 'Experts can only start, complete, or dispute a contracted request.'
+						});
+				}
+				if (!(await isSelectedProvider(workRequestId, 'work', user.id))) {
+					return res
+						.status(403)
+						.json({ message: 'Only the selected expert can update this request.' });
+				}
+				const providerTransitions: Record<string, string[]> = {
+					in_progress: ['contracted'],
+					completed: ['in_progress'],
+					disputed: ['in_progress']
+				};
+				if (!providerTransitions[status]?.includes(workRequest.status)) {
+					return res.status(400).json({
+						message: `This action is not available while the request is '${workRequest.status}'.`
+					});
+				}
 			}
 
 			const now = new Date().toISOString();
 			const updatedWorkRequest = await workRequestsDB.update(workRequestId, {
-				status,
+				status: status as WorkRequest['status'],
 				updatedAt: now
 			});
 

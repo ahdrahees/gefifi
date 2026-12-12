@@ -318,8 +318,10 @@
 
 <CommandPalette bind:open={shellUi.commandOpen} shortcut="mod+k">
 	<CommandPaletteBackdrop />
-	<CommandPalettePositioner>
-		<CommandPaletteContent class="shadow-level-4">
+	<CommandPalettePositioner class="px-3 pt-3 pb-3 sm:px-4 sm:pt-[10dvh] sm:pb-4">
+		<CommandPaletteContent
+			class="shadow-level-4 max-h-[calc(100dvh-1.5rem)] w-full max-w-[37.5rem] sm:max-h-[min(34rem,calc(100dvh-8rem))]"
+		>
 			<CommandPaletteHeader class="sr-only">
 				<CommandPaletteTitle>Command menu</CommandPaletteTitle>
 			</CommandPaletteHeader>
@@ -339,7 +341,9 @@
 						aria-label="Search commands"
 						autocomplete="off"
 					/>
-					<CommandPaletteKbd class="h-5 min-h-5 px-1">{shortcutLabel}</CommandPaletteKbd>
+					<CommandPaletteKbd class="hidden h-5 min-h-5 px-1 sm:inline-flex"
+						>{shortcutLabel}</CommandPaletteKbd
+					>
 				</CommandPaletteControl>
 
 				<CommandPaletteList>
@@ -361,7 +365,9 @@
 											{item.description}
 										</CommandPaletteItemDescription>
 									</CommandPaletteItemText>
-									<CommandPaletteItemMeta class="caption">{item.meta}</CommandPaletteItemMeta>
+									<CommandPaletteItemMeta class="caption hidden sm:block"
+										>{item.meta}</CommandPaletteItemMeta
+									>
 								</CommandPaletteItem>
 							{/each}
 						</CommandPaletteItemGroup>
@@ -374,7 +380,8 @@
 			</CommandPaletteCombobox>
 
 			<CommandPaletteFooter class="flex-wrap gap-y-1">
-				<span class="caption">Navigate with ↑ ↓ · Enter to run · Esc to close</span>
+				<span class="caption hidden sm:inline">Navigate with ↑ ↓ · Enter to run · Esc to close</span
+				>
 				<span class="flex items-center gap-2">
 					<span class="body-sm-strong text-ink">Gefifi</span>
 					<span class="data-value text-muted-foreground">

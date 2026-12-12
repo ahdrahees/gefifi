@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -228,6 +228,23 @@
 		return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : '';
 	}
 
+	function blockLettersInDate(event: KeyboardEvent) {
+		// The date picker falls back to the focused day when its text cannot be
+		// parsed, which silently turned invalid input into today's date.
+		if (
+			event.key.length === 1 &&
+			/[a-z]/i.test(event.key) &&
+			!event.metaKey &&
+			!event.ctrlKey
+		) {
+			event.preventDefault();
+		}
+	}
+
+	function blockLettersInPaste(event: ClipboardEvent) {
+		if (/[a-z]/i.test(event.clipboardData?.getData('text') ?? '')) event.preventDefault();
+	}
+
 	/** Parse a `YYYY-MM-DD` draft date; ignore anything else. */
 	function dateValues(value: unknown): DateValue[] {
 		if (typeof value !== 'string') return [];
@@ -243,6 +260,21 @@
 	function draftDate(value: DateValue[]): string {
 		const first = value[0];
 		return first ? first.toString().slice(0, 10) : '';
+	}
+
+	function currentTodayDate() {
+		const now = new Date();
+		const month = String(now.getMonth() + 1).padStart(2, '0');
+		const day = String(now.getDate()).padStart(2, '0');
+		return parseDate(`${now.getFullYear()}-${month}-${day}`);
+	}
+
+	let todayDate = $state(currentTodayDate());
+
+	// The page can stay open past midnight; refresh the selectable minimum when
+	// a calendar opens so it never disagrees with submission validation.
+	function refreshDateMinimum() {
+		todayDate = currentTodayDate();
 	}
 
 	function startOfToday(): number {
@@ -274,6 +306,8 @@
 	function validateWorkForm(form: WorkFormState): WorkErrors {
 		const errors: WorkErrors = {};
 		if (!form.title.trim()) errors.title = 'Add a short title.';
+		else if (form.title.trim().length > 140)
+			errors.title = 'Keep the title to 140 characters or fewer.';
 		if (!form.description.trim())
 			errors.description = 'Describe the work so quotes are comparable.';
 		if (!form.location.trim()) errors.location = 'Add the site location.';
@@ -297,6 +331,8 @@
 	function validateMaterialForm(form: MaterialFormState): MaterialValidation {
 		const errors: MaterialErrors = {};
 		if (!form.title.trim()) errors.title = 'Add a short title.';
+		else if (form.title.trim().length > 140)
+			errors.title = 'Keep the title to 140 characters or fewer.';
 		if (!form.description.trim())
 			errors.description = 'Describe the materials and any quality requirements.';
 		if (!form.deliveryLocation.trim()) errors.deliveryLocation = 'Add a delivery location.';
@@ -307,7 +343,6 @@
 			errors.expirationDate = 'Expiration must be today or later.';
 
 		const items: Record<string, MaterialItemErrors> = {};
-		let hasCompleteItem = false;
 		for (const item of form.items) {
 			const row: MaterialItemErrors = {};
 			if (!item.itemName.trim()) row.itemName = 'Add the item name.';
@@ -317,10 +352,15 @@
 			else if (quantityIsZeroOrNegative(quantity))
 				row.quantity = 'Quantity must be greater than zero.';
 
-			if (!row.itemName && !row.quantity) hasCompleteItem = true;
 			if (row.itemName || row.quantity) items[item.id] = row;
 		}
-		if (!hasCompleteItem) errors.items = 'Add at least one item with a name and quantity.';
+		// Only show the empty-list error when the user has not entered any item
+		// content at all. A filled row with quantity 0 already has its own,
+		// accurate error and should not also be called missing.
+		const hasAnyItemContent = form.items.some(
+			(item) => item.itemName.trim() || item.quantity.trim()
+		);
+		if (!hasAnyItemContent) errors.items = 'Add at least one item with a name and quantity.';
 
 		if (form.attachments.length > MAX_MATERIAL_FILES)
 			errors.attachments = `Add at most ${MAX_MATERIAL_FILES} files.`;
@@ -347,8 +387,7 @@
 	let submitting = $state(false);
 	let submitStage = $state('');
 	let submitError = $state<{ type: RequestType; message: string } | null>(null);
-	let createdId = $state('');
-	let createdType = $state<RequestType | null>(null);
+	let createdIds = $state<Record<RequestType, string>>({ work: '', material: '' });
 	let failedAttachmentCount = $state(0);
 
 	let linkableRequests = $state<WorkRequestResponse[]>([]);
@@ -373,8 +412,64 @@
 	);
 	const showWorkSummary = $derived(attempted.work && hasWorkErrors);
 	const showMaterialSummary = $derived(attempted.material && hasMaterialErrors);
-	const activeCreated = $derived(createdType === activeType && createdId.length > 0);
-	const canSubmit = $derived(!submitting && createdType !== activeType);
+	const createdId = $derived(createdIds[activeType]);
+	const activeCreated = $derived(createdId.length > 0);
+	const showAttachmentFailure = $derived(activeType === 'material' && failedAttachmentCount > 0);
+	const canSubmit = $derived(!submitting && createdId.length === 0);
+
+	const hasWorkContent = $derived(
+		Boolean(
+			workForm.title.trim() ||
+				workForm.description.trim() ||
+				workForm.category.trim() !== 'General Construction' ||
+				workForm.location.trim() ||
+				workForm.expectedCost.trim() ||
+				workForm.timeline.trim() ||
+				workForm.materialsSuggested.trim() ||
+				workForm.images.length > 0 ||
+				workForm.expirationDate.length > 0
+		)
+	);
+	const hasMaterialContent = $derived(
+		Boolean(
+			materialForm.title.trim() ||
+				materialForm.description.trim() ||
+				materialForm.deliveryLocation.trim() ||
+				materialForm.linkedWorkRequestId.trim() ||
+				materialForm.deliveryDate.length > 0 ||
+				materialForm.expirationDate.length > 0 ||
+				materialForm.attachments.length > 0 ||
+				materialForm.items.some(
+					(item) => item.itemName.trim() || item.quantity.trim() || item.notes.trim()
+				)
+		)
+	);
+	let bypassUnsavedGuard = false;
+	const hasUnsavedChanges = $derived(
+		(hasWorkContent && !createdIds.work) ||
+			(hasMaterialContent && !createdIds.material)
+	);
+
+	function handleBeforeUnload(event: BeforeUnloadEvent) {
+		event.preventDefault();
+		event.returnValue = '';
+	}
+
+	beforeNavigate((navigation) => {
+		if (bypassUnsavedGuard || !hasUnsavedChanges) return;
+		// The window handler covers full-page unloads.
+		if (navigation.type === 'leave') return;
+		const to = navigation.to?.url;
+		if (!to) return;
+		// Switching request type on the same page keeps both forms' entries.
+		if (
+			to.pathname === page.url.pathname &&
+			to.searchParams.get('type') !== page.url.searchParams.get('type')
+		) {
+			return;
+		}
+		if (!window.confirm('Discard your unsaved request?')) navigation.cancel();
+	});
 
 	const workCategoryItems = $derived.by(() => {
 		const items: Array<{ label: string; value: string }> = WORK_CATEGORIES.map((category) => ({
@@ -563,7 +658,7 @@
 
 	function handleSubmit(event?: SubmitEvent) {
 		event?.preventDefault();
-		if (submitting || createdType === activeType) return;
+		if (submitting || createdIds[activeType]) return;
 
 		if (activeType === 'work') {
 			attempted.work = true;
@@ -639,7 +734,13 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				await goto(resolve(completedHref as '/'));
+				// The approval was completed elsewhere; the draft is not unsaved work.
+				bypassUnsavedGuard = true;
+				try {
+					await goto(resolve(completedHref as '/'));
+				} finally {
+					bypassUnsavedGuard = false;
+				}
 				return;
 			}
 
@@ -677,13 +778,12 @@
 			}
 
 			const created = await apiClient.createWorkRequest(payload);
-			createdId = created.id;
-			createdType = 'work';
+			createdIds.work = created.id;
 			const href = `/requests/${encodeURIComponent(created.id)}?type=work`;
 			await completeHandoff(href, 'Request created');
 			await goto(resolve(href as '/'));
 		} catch (cause) {
-			if (!createdId) {
+			if (!createdIds.work) {
 				submitError = {
 					type: 'work',
 					message: messageFor(cause, 'Could not create this work request.')
@@ -707,7 +807,13 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				await goto(resolve(completedHref as '/'));
+				// The approval was completed elsewhere; the draft is not unsaved work.
+				bypassUnsavedGuard = true;
+				try {
+					await goto(resolve(completedHref as '/'));
+				} finally {
+					bypassUnsavedGuard = false;
+				}
 				return;
 			}
 
@@ -737,8 +843,7 @@
 			}
 
 			const created = await apiClient.createMaterialRequest(payload);
-			createdId = created.id;
-			createdType = 'material';
+			createdIds.material = created.id;
 			const href = `/requests/${encodeURIComponent(created.id)}?type=material`;
 			await completeHandoff(href, 'Request created');
 
@@ -760,7 +865,7 @@
 
 			await goto(resolve(href as '/'));
 		} catch (cause) {
-			if (!createdId) {
+			if (!createdIds.material) {
 				submitError = {
 					type: 'material',
 					message: messageFor(cause, 'Could not create this material request.')
@@ -777,8 +882,10 @@
 </script>
 
 <svelte:head>
-	<title>New request | GEFIFI</title>
+	<title>New request · Gefifi</title>
 </svelte:head>
+
+<svelte:window onbeforeunload={hasUnsavedChanges ? handleBeforeUnload : undefined} />
 
 {#snippet datePanel()}
 	<DatePickerPositioner>
@@ -895,9 +1002,9 @@
 		{/if}
 
 		{#if activeCreated}
-			<Alert status={failedAttachmentCount > 0 ? 'warning' : 'success'}>
+			<Alert status={showAttachmentFailure ? 'warning' : 'success'}>
 				<AlertIndicator>
-					{#if failedAttachmentCount > 0}
+					{#if showAttachmentFailure}
 						<WarningCircleIcon aria-hidden="true" />
 					{:else}
 						<CheckCircleIcon aria-hidden="true" />
@@ -905,7 +1012,7 @@
 				</AlertIndicator>
 				<AlertContent>
 					<AlertTitle class="body-sm-strong">
-						{#if failedAttachmentCount > 0}
+						{#if showAttachmentFailure}
 							Request created, but {failedAttachmentCount}
 							{failedAttachmentCount === 1 ? 'file' : 'files'} failed
 						{:else}
@@ -913,7 +1020,7 @@
 						{/if}
 					</AlertTitle>
 					<AlertDescription class="caption">
-						{#if failedAttachmentCount > 0}
+						{#if showAttachmentFailure}
 							The request exists without those attachments. Open it to retry the upload.
 						{:else}
 							Open the request to continue.
@@ -968,6 +1075,7 @@
 						<Input
 							id="work-title"
 							bind:value={workForm.title}
+							maxlength={140}
 							placeholder="e.g. Bathroom waterproofing — 2BHK"
 							aria-invalid={!!workErrors.title}
 						/>
@@ -1078,6 +1186,10 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={workForm.expirationDate}
+							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="work-expiration-date"
 						>
 							<DatePickerLabel>
@@ -1085,6 +1197,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No expiry"
 								clearLabel="Clear expiration date"
 								triggerLabel="Open calendar"
@@ -1195,6 +1308,7 @@
 						<Input
 							id="material-title"
 							bind:value={materialForm.title}
+							maxlength={140}
 							placeholder="e.g. Cement and steel for the first slab"
 							aria-invalid={!!materialErrors.title}
 						/>
@@ -1273,6 +1387,10 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.deliveryDate}
+							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="material-delivery-date"
 						>
 							<DatePickerLabel>
@@ -1280,6 +1398,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No preference"
 								clearLabel="Clear delivery date"
 								triggerLabel="Open calendar"
@@ -1296,6 +1415,10 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.expirationDate}
+							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="material-expiration-date"
 						>
 							<DatePickerLabel>
@@ -1303,6 +1426,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No expiry"
 								clearLabel="Clear expiration date"
 								triggerLabel="Open calendar"

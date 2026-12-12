@@ -119,6 +119,8 @@ describe('AgentApprovalCard', () => {
 		await waitFor(() => {
 			expect(screen.getByText('Request created')).toBeTruthy();
 		});
+		expect(screen.getByText('Confirmed')).toBeTruthy();
+		expect(screen.queryByText('Needs approval')).toBeNull();
 		expect(apiClient.completeAgentApproval).toHaveBeenCalledWith(
 			'approval-1',
 			expect.any(String),
