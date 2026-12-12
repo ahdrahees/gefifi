@@ -79,7 +79,9 @@
 	let reducedMotion = $state(false);
 	let inView = $state(false);
 	let pageVisible = $state(true);
-	let paused = $state(false);
+	let hovered = $state(false);
+	let focused = $state(false);
+	const paused = $derived(hovered || focused);
 
 	const scene = $derived(scenes[sceneIndex] ?? scenes[0]);
 	const words = $derived(scene.agent.split(/\s+/).filter(Boolean));
@@ -154,10 +156,13 @@
 			role="group"
 			aria-label="Ask Gefifi workspace preview. Focus to pause the animation."
 			tabindex="0"
-			onmouseenter={() => (paused = true)}
-			onmouseleave={() => (paused = false)}
-			onfocusin={() => (paused = true)}
-			onfocusout={() => (paused = false)}
+			data-paused={paused}
+			onmouseenter={() => (hovered = true)}
+			onmouseleave={() => (hovered = false)}
+			onfocusin={() => (focused = true)}
+			onfocusout={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused = false;
+			}}
 		>
 			<div class="chat-pane">
 				<div class="chat-head">
@@ -1357,5 +1362,11 @@
 		.spin {
 			display: none;
 		}
+	}
+
+	.workspace[data-paused='true'] :where(*),
+	.workspace[data-paused='true'] :where(*)::before,
+	.workspace[data-paused='true'] :where(*)::after {
+		animation-play-state: paused !important;
 	}
 </style>
