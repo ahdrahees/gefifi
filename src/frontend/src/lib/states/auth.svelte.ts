@@ -1,5 +1,5 @@
 import { browser } from '$app/environment';
-import apiClient, { ApiError } from '$lib/api';
+import apiClient from '$lib/api';
 import type { AuthUser } from '$lib/types';
 import { auth } from '$lib/firebase';
 import { signInWithCustomToken, signOut } from 'firebase/auth';
@@ -23,6 +23,23 @@ export interface AuthState {
  * Plain `.ts` modules that only need a one-off, non-reactive read (API clients)
  * should call `getAuthState()` instead of subscribing to anything.
  */
+// api.ts imports auth state, so importing ApiError back into this module
+// creates a cycle. During startup `loadUserFromStorage()` can observe a failed
+// request before `ApiError` is initialized; a structural check avoids the TDZ.
+type ApiErrorLike = {
+	status: number;
+	data?: { message?: string; cooldownRemaining?: number };
+};
+
+function isApiErrorLike(error: unknown): error is ApiErrorLike {
+	return Boolean(
+		error &&
+		typeof error === 'object' &&
+		'status' in error &&
+		typeof (error as { status?: unknown }).status === 'number'
+	);
+}
+
 export const authState = $state<AuthState>({
 	isAuthenticated: false,
 	user: null,
@@ -122,7 +139,13 @@ export async function loadUserFromStorage() {
 	authState.isLoading = true;
 	authState.error = null;
 	const token = localStorage.getItem('authToken');
-	// const storedUserJson = localStorage.getItem('authUser'); // We will prefer fetching from /me
+	let storedUser: AuthUser | null = null;
+	try {
+		const rawUser = localStorage.getItem('authUser');
+		storedUser = rawUser ? (JSON.parse(rawUser) as AuthUser) : null;
+	} catch {
+		storedUser = null;
+	}
 
 	if (token) {
 		const decodedToken = parseJwt(token);
@@ -142,15 +165,41 @@ export async function loadUserFromStorage() {
 				const freshUser = await apiClient.getMe();
 				await updateAuthData(token, freshUser); // This updates the state correctly with the fresh user AND signs into Firebase
 			} catch (apiError: unknown) {
+				const rejectedSession =
+					isApiErrorLike(apiError) && (apiError.status === 401 || apiError.status === 403);
+
+				if (rejectedSession) {
+					console.warn(
+						'Token re-validation with /api/auth/me was rejected, logging out:',
+						(apiError as { message?: string }).message
+					);
+					let errorMessage = 'Session expired or invalid.';
+					if (isApiErrorLike(apiError) && apiError.data?.message) {
+						errorMessage = apiError.data.message;
+					}
+					void updateAuthData(null, null, errorMessage);
+					return;
+				}
+
+				// A restarting backend, a 5xx, or a network blip is not an
+				// invalid session. Keep the cached user and retry Firebase in the
+				// background rather than silently logging the user out.
 				console.warn(
-					'Token re-validation with /api/auth/me failed, logging out:',
+					'Token re-validation with /api/auth/me failed; keeping the cached session:',
 					(apiError as { message?: string }).message
 				);
-				let errorMessage = 'Session expired or invalid.';
-				if (apiError instanceof ApiError && (apiError as any).data?.message) {
-					errorMessage = (apiError as any).data.message;
+				if (storedUser) {
+					Object.assign(authState, {
+						isAuthenticated: true,
+						user: storedUser,
+						token,
+						error: null,
+						isLoading: false
+					});
+					void signInToFirebase(token);
+				} else {
+					void updateAuthData(null, null, 'Could not restore your session. Please sign in again.');
 				}
-				void updateAuthData(null, null, errorMessage);
 			}
 		} else {
 			// Token expired or invalid
@@ -229,7 +278,7 @@ export async function sendOtp(
 	} catch (err: unknown) {
 		let errorMessage = 'Failed to send OTP. Please try again.';
 		let cooldownRemaining: number | undefined;
-		if (err instanceof ApiError) {
+		if (isApiErrorLike(err)) {
 			errorMessage = err.data?.message || errorMessage;
 			cooldownRemaining = err.data?.cooldownRemaining;
 		} else if (err instanceof Error) {
@@ -262,7 +311,7 @@ export async function verifyOtp(
 		}
 	} catch (err: unknown) {
 		let errorMessage = 'Verification failed. Please try again.';
-		if (err instanceof ApiError && err.data?.message) {
+		if (isApiErrorLike(err) && err.data?.message) {
 			errorMessage = err.data.message;
 		} else if (err instanceof Error) {
 			errorMessage = err.message;
@@ -289,13 +338,13 @@ export async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAu
 		}
 	} catch (err: unknown) {
 		let errorMessage = 'Google Sign-In failed. Please try again later.';
-		if (err instanceof ApiError && err.data?.message) {
+		if (isApiErrorLike(err) && err.data?.message) {
 			errorMessage = err.data.message;
 		} else if (err instanceof Error) {
 			errorMessage = err.message;
 		}
 		await updateAuthData(null, null, errorMessage);
-		if (err instanceof ApiError) {
+		if (isApiErrorLike(err)) {
 			throw err;
 		}
 		throw new Error(errorMessage);

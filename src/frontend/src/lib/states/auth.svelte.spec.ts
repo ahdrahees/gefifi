@@ -127,6 +127,24 @@ describe('auth state', () => {
 		expect(localStorage.getItem('authToken')).toBeNull();
 	});
 
+	it('keeps the cached session when /me fails with a server error', async () => {
+		const token = jwt(3600);
+		localStorage.setItem('authToken', token);
+		localStorage.setItem('authUser', JSON.stringify(user));
+		mocks.getMe.mockRejectedValue(
+			new mocks.ApiError('Internal Server Error', 500, { message: 'Backend restarting' })
+		);
+
+		const { authState } = await importAuth();
+		await vi.waitFor(() => expect(authState.isLoading).toBe(false));
+
+		expect(authState.isAuthenticated).toBe(true);
+		expect(authState.user).toMatchObject({ id: 'user-1' });
+		expect(authState.token).toBe(token);
+		expect(authState.error).toBeNull();
+		expect(localStorage.getItem('authToken')).toBe(token);
+	});
+
 	it('keeps the OTP cooldown message and error in state when sending fails', async () => {
 		mocks.getMe.mockResolvedValue(null);
 		const { authState, sendOtp } = await importAuth();

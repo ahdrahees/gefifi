@@ -98,6 +98,14 @@
 		}, 1000);
 	}
 
+	function isPhoneNumberValid(input: string): boolean {
+		const cleaned = input.trim().replace(/[^\d+]/g, '');
+		if (!cleaned) return false;
+		if (cleaned.startsWith('+')) return /^\+[1-9]\d{6,14}$/.test(cleaned);
+		if (/^\d{10}$/.test(cleaned)) return true;
+		return /^91\d{10}$/.test(cleaned);
+	}
+
 	function formatPhoneNumber(input: string): string {
 		const cleaned = input.trim().replace(/[^\d+]/g, '');
 		if (cleaned.startsWith('+')) {
@@ -113,9 +121,15 @@
 	}
 
 	async function handleSendOtp() {
-		isSending = true;
 		errorMessage = null;
 
+		if (!isPhoneNumberValid(phoneNumber)) {
+			errorMessage =
+				'Enter a valid phone number: a 10-digit Indian number, a 12-digit number starting with 91, or an international number starting with +.';
+			return;
+		}
+
+		isSending = true;
 		phoneNumber = formatPhoneNumber(phoneNumber);
 
 		const PHONE_REGEX = /^\+[1-9]\d{1,14}$/;
@@ -215,6 +229,10 @@
 		};
 	});
 </script>
+
+<svelte:head>
+	<title>Sign in · Gefifi</title>
+</svelte:head>
 
 <div class="bg-canvas flex min-h-dvh flex-col items-center justify-center px-4 py-10 sm:px-6">
 	<div class="w-full max-w-md">
@@ -368,7 +386,9 @@
 						class="w-full"
 						loading={otpSent ? isVerifying : isSending}
 						loadingText={otpSent ? 'Verifying…' : 'Sending code…'}
-						disabled={otpSent ? isLoading || !otpCode : isLoading || !phoneNumber}
+						disabled={otpSent
+							? isLoading || !otpCode
+							: isLoading || !isPhoneNumberValid(phoneNumber)}
 					>
 						{otpSent ? 'Verify and sign in' : 'Send verification code'}
 					</Button>
