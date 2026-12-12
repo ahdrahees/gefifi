@@ -125,12 +125,19 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (hasBytes(buffer, 0, [0x50, 0x4b, 0x03, 0x04])) return 'zip';
 	if (hasBytes(buffer, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return 'ole';
 	if (ascii(buffer, 4) === 'AC10') return 'dwg';
-	if (/^0\r?\nSECTION\b/i.test(ascii(buffer, 64))) return 'dxf';
+	if (/^\uFEFF?\s*0\r?\nSECTION\b/i.test(ascii(buffer, 64))) return 'dxf';
 	const text = ascii(buffer, 2048).toLowerCase();
 	if (text.includes('<svg')) return 'svg';
 	if (hasBytes(buffer, 0, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm';
 	if (ascii(buffer, 4) === 'OggS') return 'ogg';
-	if (ascii(buffer, 3) === 'ID3' || hasBytes(buffer, 0, [0xff, 0xfb])) return 'mp3';
+	if (
+		ascii(buffer, 3) === 'ID3' ||
+		hasBytes(buffer, 0, [0xff, 0xfb]) ||
+		hasBytes(buffer, 0, [0xff, 0xf3]) ||
+		hasBytes(buffer, 0, [0xff, 0xf2])
+	) {
+		return 'mp3';
+	}
 	if (ascii(buffer, 4) === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WAVE')
 		return 'wav';
 	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') return 'mp4';
