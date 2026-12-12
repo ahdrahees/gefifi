@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, type Snippet } from 'svelte';
-	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import { Sidebar, SidebarInset } from '@moduix/svelte-tailwind/sidebar';
 	import type { AuthUser } from '$lib/types';
 	import AppSidebar from './AppSidebar.svelte';
@@ -38,11 +39,15 @@
 	const SCROLL_PREFIX = 'gefifi:main-scroll:';
 
 	function historyKey(): string {
-		const state = (history.state ?? {}) as Record<string, unknown>;
+		// SvelteKit replaceState() rebuilds the raw history state, so store the
+		// key in page state where shallow updates preserve it.
+		const state = page.state as Record<string, unknown>;
 		let key = typeof state.__gefifiScrollKey === 'string' ? state.__gefifiScrollKey : '';
 		if (!key) {
-			key = randomId();
-			history.replaceState({ ...state, __gefifiScrollKey: key }, '');
+			const rawState = (history.state ?? {}) as Record<string, unknown>;
+			key =
+				typeof rawState.__gefifiScrollKey === 'string' ? rawState.__gefifiScrollKey : randomId();
+			replaceState(page.url, { ...state, __gefifiScrollKey: key });
 		}
 		return key;
 	}

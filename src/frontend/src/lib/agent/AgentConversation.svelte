@@ -137,7 +137,14 @@
 			};
 			return;
 		}
-		if (lastFetchedId === id || sessionEventsState[id]) return;
+		if (sessionEventsState[id]) {
+			// A send may have reconciled the transcript after an earlier GET
+			// failed. The transcript now exists, so clear the blocking error.
+			if (loadError?.sessionId === id) loadError = null;
+			loadErrorRetryable = false;
+			return;
+		}
+		if (lastFetchedId === id) return;
 
 		let cancelled = false;
 		const token = ++loadToken;

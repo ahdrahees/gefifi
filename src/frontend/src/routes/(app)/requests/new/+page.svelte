@@ -414,6 +414,7 @@
 	const showMaterialSummary = $derived(attempted.material && hasMaterialErrors);
 	const createdId = $derived(createdIds[activeType]);
 	const activeCreated = $derived(createdId.length > 0);
+	const showAttachmentFailure = $derived(activeType === 'material' && failedAttachmentCount > 0);
 	const canSubmit = $derived(!submitting && createdId.length === 0);
 
 	const hasWorkContent = $derived(
@@ -988,9 +989,9 @@
 		{/if}
 
 		{#if activeCreated}
-			<Alert status={failedAttachmentCount > 0 ? 'warning' : 'success'}>
+			<Alert status={showAttachmentFailure ? 'warning' : 'success'}>
 				<AlertIndicator>
-					{#if failedAttachmentCount > 0}
+					{#if showAttachmentFailure}
 						<WarningCircleIcon aria-hidden="true" />
 					{:else}
 						<CheckCircleIcon aria-hidden="true" />
@@ -998,7 +999,7 @@
 				</AlertIndicator>
 				<AlertContent>
 					<AlertTitle class="body-sm-strong">
-						{#if failedAttachmentCount > 0}
+						{#if showAttachmentFailure}
 							Request created, but {failedAttachmentCount}
 							{failedAttachmentCount === 1 ? 'file' : 'files'} failed
 						{:else}
@@ -1006,7 +1007,7 @@
 						{/if}
 					</AlertTitle>
 					<AlertDescription class="caption">
-						{#if failedAttachmentCount > 0}
+						{#if showAttachmentFailure}
 							The request exists without those attachments. Open it to retry the upload.
 						{:else}
 							Open the request to continue.

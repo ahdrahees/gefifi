@@ -258,8 +258,8 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] | null {
 	return extensionSignatures.length > 0 ? extensionSignatures : mimeSignatures;
 }
 
-/** Conservative check for the active-content features used by SVG XSS. */
-function decodeSvgCharacterReferences(value: string): string {
+/** Decode numeric XML character references inside an attribute value. */
+function decodeSvgAttributeValue(value: string): string {
 	return value
 		.replace(/&#(x?)([0-9a-f]+);/gi, (_match, hex: string, code: string) => {
 			const parsed = Number.parseInt(code, hex ? 16 : 10);
@@ -271,18 +271,103 @@ function decodeSvgCharacterReferences(value: string): string {
 		.replace(/&tab;|&newline;/gi, '');
 }
 
+function findTagEnd(text: string, start: number): number {
+	let quote = '';
+	for (let index = start + 1; index < text.length; index += 1) {
+		const character = text[index];
+		if (quote) {
+			if (character === quote) quote = '';
+			continue;
+		}
+		if (character === '"' || character === "'") {
+			quote = character;
+			continue;
+		}
+		if (character === '>') return index;
+	}
+	return -1;
+}
+
+const UNSAFE_SVG_ELEMENTS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed']);
+const URL_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'style']);
+
+/** Linear scan of one tag; avoids regex backtracking on malformed input. */
+function isUnsafeSvgTag(tag: string): boolean {
+	const lower = tag.toLowerCase();
+	if (lower.startsWith('<!entity')) return true;
+
+	const nameMatch = /^<\s*\/?\s*([a-z][a-z0-9:-]*)/i.exec(tag);
+	if (nameMatch && UNSAFE_SVG_ELEMENTS.has(nameMatch[1].toLowerCase())) return true;
+
+	let index = 1;
+	while (index < tag.length && /[a-z0-9:-]/i.test(tag[index])) index += 1;
+
+	while (index < tag.length) {
+		while (index < tag.length && /[\s/]/.test(tag[index])) index += 1;
+		if (index >= tag.length || tag[index] === '>') break;
+
+		const nameStart = index;
+		while (index < tag.length && !/[\s=/>]/.test(tag[index])) index += 1;
+		const name = tag.slice(nameStart, index).toLowerCase();
+		while (index < tag.length && /\s/.test(tag[index])) index += 1;
+
+		let value = '';
+		if (tag[index] === '=') {
+			index += 1;
+			while (index < tag.length && /\s/.test(tag[index])) index += 1;
+			if (tag[index] === '"' || tag[index] === "'") {
+				const quote = tag[index];
+				index += 1;
+				const valueStart = index;
+				while (index < tag.length && tag[index] !== quote) index += 1;
+				value = tag.slice(valueStart, index);
+				if (tag[index] === quote) index += 1;
+			} else {
+				const valueStart = index;
+				while (index < tag.length && !/[\s>]/.test(tag[index])) index += 1;
+				value = tag.slice(valueStart, index);
+			}
+		}
+
+		if (name.startsWith('on') && name.length > 2) return true;
+		if (URL_ATTRIBUTES.has(name)) {
+			const decoded = decodeSvgAttributeValue(value).replace(/[\u0000-\u0020]+/g, '');
+			if (decoded.includes('javascript:') || decoded.includes('data:text/html')) return true;
+		}
+	}
+
+	return false;
+}
+
+function hasSvgRoot(buffer: Buffer): boolean {
+	return buffer.toString('utf8').toLowerCase().includes('<svg');
+}
+
+/** Linear, quote-aware scan for active content in an SVG upload. */
 function hasUnsafeSvg(buffer: Buffer): boolean {
-	// Scan the whole buffer: XML permits long comments/whitespace before the
-	// payload, and the upload limit is larger than a fixed prefix window.
-	const text = decodeSvgCharacterReferences(buffer.toString('utf8').toLowerCase());
-	// Scheme parsing ignores whitespace and control characters.
-	const compact = text.replace(/[\u0000-\u0020]+/g, '');
-	return (
-		/<script\b|<foreignobject\b|<iframe\b|<object\b|<embed\b|<!entity\b/.test(text) ||
-		/<[a-z][^>]*?[\s/]on[a-z]+\s*=/.test(text) ||
-		compact.includes('javascript:') ||
-		compact.includes('data:text/html')
-	);
+	const text = buffer.toString('utf8');
+	if (text.toLowerCase().includes('<!entity')) return true;
+
+	let index = 0;
+	while ((index = text.indexOf('<', index)) !== -1) {
+		if (text.startsWith('<!--', index)) {
+			const end = text.indexOf('-->', index + 4);
+			if (end === -1) return true;
+			index = end + 3;
+			continue;
+		}
+		if (text.startsWith('<![CDATA[', index)) {
+			const end = text.indexOf(']]>', index + 9);
+			if (end === -1) return true;
+			index = end + 3;
+			continue;
+		}
+		const end = findTagEnd(text, index);
+		if (end === -1) return true;
+		if (isUnsafeSvgTag(text.slice(index, end + 1))) return true;
+		index = end + 1;
+	}
+	return false;
 }
 
 /**
@@ -306,14 +391,25 @@ export function assertFileContentType(file: Express.Multer.File): void {
 		throw new FileValidationError(`Unsupported file type: ${file.mimetype || 'unknown'}.`);
 	}
 
+	// XML permits a prologue/comment before the root element, so locate the
+	// SVG root across the full accepted buffer instead of a fixed prefix.
+	if (expected.includes('svg')) {
+		if (!hasSvgRoot(file.buffer)) {
+			throw new FileValidationError(
+				`File content does not match its type (${file.originalname || file.mimetype}).`
+			);
+		}
+		if (hasUnsafeSvg(file.buffer)) {
+			throw new FileValidationError('SVG uploads cannot contain scripts or event handlers.');
+		}
+		return;
+	}
+
 	const detected = detectSignature(file.buffer);
 	if (!detected || !expected.includes(detected)) {
 		throw new FileValidationError(
 			`File content does not match its type (${file.originalname || file.mimetype}).`
 		);
-	}
-	if (detected === 'svg' && hasUnsafeSvg(file.buffer)) {
-		throw new FileValidationError('SVG uploads cannot contain scripts or event handlers.');
 	}
 }
 
@@ -480,11 +576,16 @@ export const uploadUserAvatar = async (
 		'image/png',
 		'image/gif',
 		'image/webp',
+		'image/heic',
+		'image/heif',
+		'image/avif',
+		'image/bmp',
+		'image/tiff',
 		'image/svg+xml'
 	];
 
 	if (!allowedImageTypes.includes(file.mimetype)) {
-		throw new Error('File must be an image (JPG, PNG, GIF, WebP, SVG).');
+		throw new Error('File must be an image (JPG, PNG, GIF, WebP, HEIC, AVIF, BMP, TIFF, SVG).');
 	}
 
 	assertFileContentType(file);

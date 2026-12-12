@@ -1369,6 +1369,30 @@
 		void loadQuotes(id, requestType, requestSequence);
 	}
 
+	async function refreshRequestAfterInterest(origin: {
+		requestId: string;
+		requestType: RequestType;
+	}): Promise<void> {
+		const sequence = requestSequence;
+		try {
+			const updated =
+				origin.requestType === 'work'
+					? ((await apiClient.getWorkRequestById(origin.requestId)) as WorkRequest)
+					: ((await apiClient.getMaterialRequestById(origin.requestId)) as MaterialRequest);
+			if (
+				sequence !== requestSequence ||
+				id !== origin.requestId ||
+				requestType !== origin.requestType
+			) {
+				return;
+			}
+			// Merge only the request data; an open quote draft stays untouched.
+			request = updated;
+		} catch (error: unknown) {
+			console.warn('Could not refresh the request after interest:', error);
+		}
+	}
+
 	async function expressInterest(): Promise<void> {
 		const userId = authState.user?.id;
 		if (!request || !requestType || !userId || expressingInterestId === request.id) return;
@@ -1404,7 +1428,7 @@
 				toast.success('Interest sent', {
 					description: 'The customer can now see your profile and reply in chat.'
 				});
-				void loadRequest(origin.requestId, origin.requestType);
+				void refreshRequestAfterInterest(origin);
 				return;
 			}
 
