@@ -146,13 +146,22 @@ router.post(
 					message: 'Title, description, delivery location, and at least one item are required.'
 				});
 			}
+			if (typeof title !== 'string' || title.trim().length > 140) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
+			}
 
 			// Basic validation for items array
 			for (const item of items) {
-				if (!item.itemName || !item.quantity) {
-					return res
-						.status(400)
-						.json({ message: 'Each item must have an itemName and a quantity.' });
+				const quantity = Number(item?.quantity);
+				if (
+					typeof item?.itemName !== 'string' ||
+					!item.itemName.trim() ||
+					!Number.isFinite(quantity) ||
+					quantity <= 0
+				) {
+					return res.status(400).json({
+						message: 'Each item must have an itemName and a quantity greater than zero.'
+					});
 				}
 			}
 
@@ -309,6 +318,13 @@ router.put(
 				if (new Date(updateData.expirationDate).getTime() < todayStart.getTime()) {
 					return res.status(400).json({ message: 'Expiration date cannot be in the past.' });
 				}
+			}
+
+			if (
+				updateData.title !== undefined &&
+				(typeof updateData.title !== 'string' || updateData.title.trim().length > 140)
+			) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
 			}
 
 			// Validate and sanitize update data

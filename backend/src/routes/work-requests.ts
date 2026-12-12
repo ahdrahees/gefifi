@@ -138,6 +138,9 @@ router.post(
 			if (!title || !description || !location) {
 				return res.status(400).json({ message: 'Title, description, and location are required.' });
 			}
+			if (typeof title !== 'string' || title.trim().length > 140) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
+			}
 
 			// Agent approval cards supply an idempotency key. A retry after a
 			// lost response must return the already-created request instead of
@@ -189,7 +192,6 @@ router.post(
 				description,
 				images: images || [],
 				location,
-				expectedCost: expectedCost ?? 0,
 				timeline: timeline || '',
 				materialsSuggested: materialsSuggested || '',
 				status: 'open',
@@ -199,6 +201,9 @@ router.post(
 				interestedExperts: [],
 				invitedExperts: []
 			};
+			// A blank budget is "not set", not ₹0. Keep the field absent so the
+			// detail page renders its em dash instead of a misleading amount.
+			if (expectedCost !== undefined) newWorkRequest.expectedCost = expectedCost;
 			if (expirationDate) {
 				newWorkRequest.expirationDate = new Date(expirationDate).toISOString();
 			}
@@ -299,6 +304,13 @@ router.put(
 				if (new Date(updateData.expirationDate).getTime() < todayStart.getTime()) {
 					return res.status(400).json({ message: 'Expiration date cannot be in the past.' });
 				}
+			}
+
+			if (
+				updateData.title !== undefined &&
+				(typeof updateData.title !== 'string' || updateData.title.trim().length > 140)
+			) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
 			}
 
 			// Validate and sanitize update data
