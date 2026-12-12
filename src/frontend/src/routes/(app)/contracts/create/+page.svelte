@@ -123,23 +123,25 @@
 						return typeof value === 'string' ? value.trim() : '';
 					};
 					const paymentTerms = read('paymentTerms');
-					const knownKeys = new Set(['deliveryTime', 'paymentTerms', 'warranty', 'notes']);
 					const humanize = (key: string): string =>
 						key
 							.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
 							.replace(/^./, (character) => character.toUpperCase());
-					const lines = [
-						read('deliveryTime') ? `Delivery: ${read('deliveryTime')}` : '',
-						read('warranty') ? `Warranty: ${read('warranty')}` : '',
-						read('notes') ? `Notes: ${read('notes')}` : '',
-						...Object.entries(values)
-							.filter(([key]) => !knownKeys.has(key))
-							.map(([key, value]) =>
-								typeof value === 'string' && value.trim()
-									? `${humanize(key)}: ${value.trim()}`
-									: ''
-							)
-					].filter(Boolean);
+					const lines = Object.entries(values)
+						.filter(([key, value]) => {
+							if (value === null || value === undefined) return false;
+							// Ordinary string payment terms go into their own field.
+							return !(key === 'paymentTerms' && typeof value === 'string' && value.trim());
+						})
+						.map(([key, value]) => {
+							const text = typeof value === 'string' ? value.trim() : JSON.stringify(value);
+							if (!text || text === '{}' || text === '[]') return '';
+							if (key === 'deliveryTime') return `Delivery: ${text}`;
+							if (key === 'warranty') return `Warranty: ${text}`;
+							if (key === 'notes') return `Notes: ${text}`;
+							return `${humanize(key)}: ${text}`;
+						})
+						.filter(Boolean);
 					return {
 						paymentTerms: paymentTerms || undefined,
 						// Parsed JSON is not legal text; never copy the serialization

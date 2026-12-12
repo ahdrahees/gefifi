@@ -41,12 +41,35 @@ function denied(windowStart: number, windowMs: number, now: number): DictationRa
 
 export class InMemoryRateLimitStore implements RateLimitStore {
 	private readonly buckets = new Map<string, { windowStart: number; count: number }>();
+	private readonly pending = new Map<string, number>();
 	private calls = 0;
+
+	private pendingKey(userId: string, windowStart: number): string {
+		return `${userId}:${windowStart}`;
+	}
+
+	/** Keep an expired bucket alive while a shared-store call may still fall back. */
+	beginPending(userId: string, windowStart: number): void {
+		const key = this.pendingKey(userId, windowStart);
+		this.pending.set(key, (this.pending.get(key) ?? 0) + 1);
+	}
+
+	endPending(userId: string, windowStart: number): void {
+		const key = this.pendingKey(userId, windowStart);
+		const remaining = (this.pending.get(key) ?? 0) - 1;
+		if (remaining > 0) this.pending.set(key, remaining);
+		else this.pending.delete(key);
+	}
 
 	private prune(now: number, windowMs: number): void {
 		if (++this.calls % 1000 !== 0) return;
 		for (const [userId, bucket] of this.buckets) {
-			if (bucket.windowStart + windowMs < now) this.buckets.delete(userId);
+			if (
+				bucket.windowStart + windowMs < now &&
+				!this.pending.has(this.pendingKey(userId, bucket.windowStart))
+			) {
+				this.buckets.delete(userId);
+			}
 		}
 	}
 
@@ -159,10 +182,13 @@ export async function checkDictationRateLimit(
 	const perUser = options.perUser ?? DEFAULT_PER_USER;
 	const windowStart = Math.floor(now / windowMs) * windowMs;
 
+	const trackPending = store !== fallbackStore;
+	if (trackPending) fallbackStore.beginPending(userId, windowStart);
+
 	try {
 		// Do not spend shared quota when the local mirror already knows this
 		// window is exhausted; that request will be denied below anyway.
-		if (store !== fallbackStore && fallbackStore.wouldExceed(userId, windowStart, perUser)) {
+		if (trackPending && fallbackStore.wouldExceed(userId, windowStart, perUser)) {
 			return denied(windowStart, windowMs, now);
 		}
 
@@ -172,7 +198,7 @@ export async function checkDictationRateLimit(
 		// the shared store then fails intermittently, fallback requests are
 		// counted against the same per-window allowance instead of a second,
 		// independent bucket that would effectively double the limit.
-		if (result.allowed && store !== fallbackStore) {
+		if (result.allowed && trackPending) {
 			const mirrored = fallbackStore.mirror(userId, windowStart, windowMs, perUser, now);
 			if (mirrored === 'full') return denied(windowStart, windowMs, now);
 		}
@@ -183,6 +209,8 @@ export async function checkDictationRateLimit(
 		// in-process fallback still bounds a single instance.
 		console.warn('[dictation] rate-limit store unavailable; using in-memory fallback');
 		return fallbackStore.increment(userId, windowStart, windowMs, perUser, now);
+	} finally {
+		if (trackPending) fallbackStore.endPending(userId, windowStart);
 	}
 }
 

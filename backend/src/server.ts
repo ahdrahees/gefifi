@@ -1,6 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
-import { getAppOrigins } from './allowed-origins';
+import { isAllowedAppOrigin } from './allowed-origins';
 import dotenv from 'dotenv';
 import path from 'path';
 import multer from 'multer';
@@ -91,10 +91,8 @@ const corsOptions = {
 		// Allow requests with no origin (mobile apps, curl, etc.)
 		if (!origin) return callback(null, true);
 
-		const allowedOrigins = getAppOrigins();
-
-		// Check if origin is allowed
-		if (allowedOrigins.includes(origin)) {
+		// Use the same normalized comparison as the OAuth redirect allowlist.
+		if (isAllowedAppOrigin(origin)) {
 			return callback(null, true);
 		}
 

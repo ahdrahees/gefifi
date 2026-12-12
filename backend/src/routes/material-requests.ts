@@ -359,9 +359,7 @@ router.put(
 
 			if (updateData.items !== undefined) {
 				if (!Array.isArray(updateData.items) || updateData.items.length === 0) {
-					return res.status(400).json({
-						message: 'Each item must have an itemName and a quantity greater than zero.'
-					});
+					return res.status(400).json({ message: 'At least one item is required.' });
 				}
 				for (const item of updateData.items) {
 					if (

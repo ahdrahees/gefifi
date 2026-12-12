@@ -221,10 +221,11 @@ function devTestLoginPlugin(): Plugin {
 						if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
 							return send(400, { message: 'Invalid JSON body.' });
 						}
-						const userId =
-							typeof (parsed as { userId?: unknown }).userId === 'string'
-								? ((parsed as { userId: string }).userId)
-								: '';
+						const requestedUserId = (parsed as { userId?: unknown }).userId;
+						if (typeof requestedUserId !== 'string' || requestedUserId === '') {
+							return send(400, { message: 'A non-empty string userId is required.' });
+						}
+						const userId = requestedUserId;
 						const users = await listSeededUsers(config);
 						const user = users.find((candidate) => candidate.id === userId);
 						if (!user) return send(404, { message: 'Dev test user not found.' });

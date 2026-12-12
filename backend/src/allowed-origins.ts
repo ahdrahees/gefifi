@@ -10,11 +10,14 @@ const DEVELOPMENT_ORIGINS = [
 
 const PRODUCTION_ORIGINS = ['https://gefifi.at0.app'];
 
-function normalizeOrigin(value: string): string {
+/** Returns a normalized http(s) origin, or null for unusable entries. */
+function normalizeOrigin(value: string): string | null {
 	try {
-		return new URL(value).origin;
+		const url = new URL(value);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+		return url.origin;
 	} catch {
-		return value.replace(/\/+$/, '');
+		return null;
 	}
 }
 
@@ -23,12 +26,13 @@ export function getAppOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
 	const envOrigins = (env.ALLOWED_ORIGINS ?? '')
 		.split(',')
 		.map((origin) => normalizeOrigin(origin.trim()))
-		.filter(Boolean);
+		.filter((origin): origin is string => Boolean(origin));
 	const production = [...PRODUCTION_ORIGINS, ...envOrigins];
 	const development = [...DEVELOPMENT_ORIGINS, ...production];
 	return env.NODE_ENV === 'production' ? production : development;
 }
 
 export function isAllowedAppOrigin(origin: string, env: NodeJS.ProcessEnv = process.env): boolean {
-	return getAppOrigins(env).includes(normalizeOrigin(origin));
+	const normalized = normalizeOrigin(origin);
+	return normalized ? getAppOrigins(env).includes(normalized) : false;
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onDestroy, onMount, type Snippet } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { Sidebar, SidebarInset } from '@moduix/svelte-tailwind/sidebar';
 	import type { AuthUser } from '$lib/types';
@@ -8,6 +8,7 @@
 	import MobileTabBar from './MobileTabBar.svelte';
 	import type { AppRole } from './navigation';
 	import type { Breadcrumb } from './types';
+	import { randomId } from '$lib/utils/random-id';
 
 	let {
 		role = 'customer',
@@ -33,28 +34,14 @@
 	let currentHistoryKey = '';
 	let restoreFrame = 0;
 	let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+	let restoreToken = 0;
 	const SCROLL_PREFIX = 'gefifi:main-scroll:';
-
-	function randomKey(): string {
-		if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-			return crypto.randomUUID();
-		}
-		const bytes = new Uint8Array(16);
-		if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-			crypto.getRandomValues(bytes);
-		} else {
-			for (let index = 0; index < bytes.length; index += 1) {
-				bytes[index] = Math.floor(Math.random() * 256);
-			}
-		}
-		return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-	}
 
 	function historyKey(): string {
 		const state = (history.state ?? {}) as Record<string, unknown>;
 		let key = typeof state.__gefifiScrollKey === 'string' ? state.__gefifiScrollKey : '';
 		if (!key) {
-			key = randomKey();
+			key = randomId();
 			history.replaceState({ ...state, __gefifiScrollKey: key }, '');
 		}
 		return key;
@@ -77,24 +64,55 @@
 		}
 	}
 
-	function restoreScroll(key: string, top: number): void {
+	function cancelRestore(): void {
+		restoreToken += 1;
 		if (restoreFrame) cancelAnimationFrame(restoreFrame);
 		if (restoreTimer) clearTimeout(restoreTimer);
+		restoreFrame = 0;
+		restoreTimer = undefined;
+	}
+
+	function restoreScroll(key: string, top: number): void {
+		cancelRestore();
+		const token = restoreToken;
 		let attempts = 0;
 
 		const run = () => {
-			if (!mainElement || historyKey() !== key) return;
+			if (token !== restoreToken || !mainElement || historyKey() !== key) return;
 			mainElement.scrollTo({ top });
 			const maxTop = Math.max(0, mainElement.scrollHeight - mainElement.clientHeight);
-			if (top > maxTop && attempts < 10) {
+			// Wait up to ten seconds for lazy content to make the target reachable.
+			if (top > maxTop && attempts < 100) {
 				attempts += 1;
-				// Content may still be loading (skeletons clamp the scroll height).
-				restoreTimer = setTimeout(() => requestAnimationFrame(run), 100);
+				restoreTimer = setTimeout(() => {
+					if (token === restoreToken) restoreFrame = requestAnimationFrame(run);
+				}, 100);
 			}
 		};
 
-		restoreFrame = requestAnimationFrame(() => requestAnimationFrame(run));
+		restoreFrame = requestAnimationFrame(run);
 	}
+
+	onMount(() => {
+		// Auth can mount this shell after the initial navigation has completed.
+		currentHistoryKey = historyKey();
+		const takeControl = () => cancelRestore();
+		const onKeydown = (event: KeyboardEvent) => {
+			if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+				cancelRestore();
+			}
+		};
+		window.addEventListener('wheel', takeControl, { passive: true });
+		window.addEventListener('touchstart', takeControl, { passive: true });
+		window.addEventListener('keydown', onKeydown);
+		return () => {
+			window.removeEventListener('wheel', takeControl);
+			window.removeEventListener('touchstart', takeControl);
+			window.removeEventListener('keydown', onKeydown);
+		};
+	});
+
+	onDestroy(cancelRestore);
 
 	// SvelteKit restores window scroll, but this shell scrolls <main>. Store
 	// positions per history entry so two visits to the same URL stay distinct.
@@ -111,6 +129,7 @@
 
 	afterNavigate(({ from, to, type }) => {
 		if (!mainElement || !to) return;
+		if (type !== 'popstate') cancelRestore();
 		const key = historyKey();
 		currentHistoryKey = key;
 		if (type === 'popstate') {

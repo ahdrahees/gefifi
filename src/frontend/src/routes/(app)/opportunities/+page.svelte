@@ -331,6 +331,23 @@
 		}
 	}
 
+	async function refreshOpportunity(row: OpportunityRow): Promise<void> {
+		try {
+			if (row.type === 'work') {
+				const updated = (await apiClient.getWorkRequestById(row.id)) as WorkRequest;
+				workRequests = workRequests.map((request) => (request.id === row.id ? updated : request));
+			} else {
+				const updated = (await apiClient.getMaterialRequestById(row.id)) as MaterialRequest;
+				materialRequests = materialRequests.map((request) =>
+					request.id === row.id ? updated : request
+				);
+			}
+		} catch (error: unknown) {
+			// The interest itself succeeded; keep the row and try again on reload.
+			console.warn('Could not refresh the opportunity after interest:', error);
+		}
+	}
+
 	async function expressInterest(row: OpportunityRow): Promise<void> {
 		if (!currentUser || !canExpressInterest || row.interested || interestPendingKey) return;
 
@@ -347,6 +364,7 @@
 			});
 
 			interestedKeys = { ...interestedKeys, [row.key]: true };
+			void refreshOpportunity(row);
 
 			const chatId = response?.chatId;
 			toast.success('Interest sent', {

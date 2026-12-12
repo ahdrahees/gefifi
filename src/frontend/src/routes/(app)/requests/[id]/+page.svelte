@@ -1394,13 +1394,17 @@
 			});
 
 			// The user may have opened another request while interest was
-			// pending. Do not update the new page or redirect to the old chat.
-			if (
-				requestSequence !== origin.sequence ||
-				id !== origin.requestId ||
-				requestType !== origin.requestType ||
-				request?.id !== origin.requestId
-			) {
+			// pending. Do not update another page or redirect to the old chat.
+			if (id !== origin.requestId || requestType !== origin.requestType) {
+				return;
+			}
+			if (requestSequence !== origin.sequence || request?.id !== origin.requestId) {
+				// The same request is open again after a reload. Fetch it so the
+				// new interest relationship is reflected; skip the old chat redirect.
+				toast.success('Interest sent', {
+					description: 'The customer can now see your profile and reply in chat.'
+				});
+				void loadRequest(origin.requestId, origin.requestType);
 				return;
 			}
 

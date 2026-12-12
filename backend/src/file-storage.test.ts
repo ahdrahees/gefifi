@@ -99,18 +99,10 @@ describe('file content validation', () => {
 		expect(() => assertFileContentType(file('logo.svg', 'image/svg+xml', svg))).not.toThrow();
 		expect(() => assertFileContentType(file('voice.webm', 'audio/webm', webm))).not.toThrow();
 		expect(() => assertFileContentType(file('voice.wav', 'audio/wav', wav))).not.toThrow();
-		expect(() =>
-			assertFileContentType(file('photo.bmp', 'image/bmp', bmp))
-		).not.toThrow();
-		expect(() =>
-			assertFileContentType(file('scan.tiff', 'image/tiff', tiff))
-		).not.toThrow();
-		expect(() =>
-			assertFileContentType(file('photo.heic', 'image/heic', heic))
-		).not.toThrow();
-		expect(() =>
-			assertFileContentType(file('photo.avif', 'image/avif', avif))
-		).not.toThrow();
+		expect(() => assertFileContentType(file('photo.bmp', 'image/bmp', bmp))).not.toThrow();
+		expect(() => assertFileContentType(file('scan.tiff', 'image/tiff', tiff))).not.toThrow();
+		expect(() => assertFileContentType(file('photo.heic', 'image/heic', heic))).not.toThrow();
+		expect(() => assertFileContentType(file('photo.avif', 'image/avif', avif))).not.toThrow();
 	});
 
 	it('rejects a text file renamed as an image', () => {
@@ -127,7 +119,7 @@ describe('file content validation', () => {
 
 	it('reports a recognized extension/MIME mismatch instead of unsupported', () => {
 		expect(() => assertFileContentType(file('photo.png', 'image/jpeg', png))).toThrow(
-			'File type does not match its extension'
+			'File extension does not match its MIME type'
 		);
 	});
 
@@ -137,6 +129,36 @@ describe('file content validation', () => {
 				file('logo.svg', 'image/svg+xml', Buffer.from('<svg onload="alert(1)"></svg>'))
 			)
 		).toThrow('SVG uploads cannot contain scripts or event handlers.');
+		expect(() =>
+			assertFileContentType(
+				file('logo.svg', 'image/svg+xml', Buffer.from('<svg><text>one = 1</text></svg>'))
+			)
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(
+				file(
+					'logo.svg',
+					'image/svg+xml',
+					Buffer.from('<svg><a xlink:href="jav&#x61;script:alert(1)"></a></svg>')
+				)
+			)
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
+		const longPrologue = `<svg>${'<!--' + ' '.repeat(300 * 1024) + '-->'}<script>alert(1)</script></svg>`;
+		expect(() =>
+			assertFileContentType(file('logo.svg', 'image/svg+xml', Buffer.from(longPrologue)))
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
+	});
+
+	it('classifies AVIF files whose major brand is the generic HEIF brand', () => {
+		const avifWithGenericMajor = Buffer.concat([
+			Buffer.from([0, 0, 0, 0x20]),
+			Buffer.from('ftypmif1'),
+			Buffer.from([0, 0, 0, 0]),
+			Buffer.from('avif')
+		]);
+		expect(() =>
+			assertFileContentType(file('photo.avif', 'image/avif', avifWithGenericMajor))
+		).not.toThrow();
 	});
 
 	it('rejects a valid file when the declared type disagrees', () => {

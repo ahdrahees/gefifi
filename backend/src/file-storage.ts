@@ -154,8 +154,24 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 		return 'wav';
 	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
 		const brand = buffer.subarray(8, 12).toString('latin1');
-		if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) return 'heic';
-		if (brand === 'avif' || brand === 'avis') return 'avif';
+		const boxSize = buffer.length >= 4 ? buffer.readUInt32BE(0) : 0;
+		const boxLimit =
+			boxSize >= 16 ? Math.min(buffer.length, boxSize) : buffer.length;
+		const compatibleBrands: string[] = [];
+		for (let offset = 16; offset + 4 <= boxLimit; offset += 4) {
+			compatibleBrands.push(buffer.subarray(offset, offset + 4).toString('latin1'));
+		}
+		const brands = [brand, ...compatibleBrands];
+		if (brands.some((candidate) => candidate === 'avif' || candidate === 'avis')) {
+			return 'avif';
+		}
+		if (
+			brands.some((candidate) =>
+				['heic', 'heix', 'hevc', 'hevx', 'heis', 'heim', 'mif1', 'msf1'].includes(candidate)
+			)
+		) {
+			return 'heic';
+		}
 		return 'mp4';
 	}
 	return null;
@@ -243,10 +259,29 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] | null {
 }
 
 /** Conservative check for the active-content features used by SVG XSS. */
+function decodeSvgCharacterReferences(value: string): string {
+	return value
+		.replace(/&#(x?)([0-9a-f]+);/gi, (_match, hex: string, code: string) => {
+			const parsed = Number.parseInt(code, hex ? 16 : 10);
+			return Number.isFinite(parsed) && parsed >= 0 && parsed <= 0x10ffff
+				? String.fromCodePoint(parsed)
+				: '';
+		})
+		.replace(/&colon;/gi, ':')
+		.replace(/&tab;|&newline;/gi, '');
+}
+
 function hasUnsafeSvg(buffer: Buffer): boolean {
-	const text = buffer.subarray(0, 256 * 1024).toString('utf8').toLowerCase();
-	return /<script\b|<foreignobject\b|<iframe\b|<object\b|<embed\b|<!entity\b|\bon[a-z]+\s*=|\bjavascript:/.test(
-		text
+	// Scan the whole buffer: XML permits long comments/whitespace before the
+	// payload, and the upload limit is larger than a fixed prefix window.
+	const text = decodeSvgCharacterReferences(buffer.toString('utf8').toLowerCase());
+	// Scheme parsing ignores whitespace and control characters.
+	const compact = text.replace(/[\u0000-\u0020]+/g, '');
+	return (
+		/<script\b|<foreignobject\b|<iframe\b|<object\b|<embed\b|<!entity\b/.test(text) ||
+		/<[a-z][^>]*?[\s/]on[a-z]+\s*=/.test(text) ||
+		compact.includes('javascript:') ||
+		compact.includes('data:text/html')
 	);
 }
 
@@ -264,7 +299,7 @@ export function assertFileContentType(file: Express.Multer.File): void {
 	const expected = expectedSignatures(file);
 	if (expected === null) {
 		throw new FileValidationError(
-			`File type does not match its extension (${file.originalname || file.mimetype}).`
+			`File extension does not match its MIME type (${file.originalname || 'unnamed'} / ${file.mimetype || 'unknown'}).`
 		);
 	}
 	if (expected.length === 0) {

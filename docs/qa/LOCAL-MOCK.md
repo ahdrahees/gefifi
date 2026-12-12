@@ -160,9 +160,11 @@ How it stays out of production:
   middleware in `vite.local.config.ts` (endpoints `/__dev-test/users`,
   `/__dev-test/login`). That config is only used by `vite dev`; `vite build`
   and the Express backend never load it, so no production server route exists.
-- The endpoint is opt-in: start Vite with `DEV_TEST_LOGIN=1`. It also rejects
-  forwarded requests (`x-forwarded-for`, `forwarded`, `x-real-ip`) so a local
-  tunnel or reverse proxy cannot expose token minting accidentally.
+- The endpoint is opt-in: start Vite with `DEV_TEST_LOGIN=1`. It rejects
+  requests carrying `x-forwarded-for`, `forwarded`, or `x-real-ip`, but a
+  proxy that terminates on loopback without those headers can still pass.
+  Keep the dev server on a private network or Tailscale and never expose port
+  5173 publicly.
 - Minting reads `JWT_SECRET` from `backend/.env` and the users from the local
   Firestore emulator; it refuses anything that is not a seeded user (`local-*`
   id + `@example.test` email).

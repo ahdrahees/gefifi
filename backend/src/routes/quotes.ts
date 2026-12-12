@@ -110,11 +110,22 @@ async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']
 		// last-message update failed. Repair it without moving the chat
 		// backwards past a newer message.
 		const chat = await chatsDB.findById(quote.chatId);
+		// The summary already points at this notification; nothing to repair.
+		if (chat?.lastMessage?.id === existing.id) return;
+
 		const lastTimestamp = chat?.lastMessage?.timestamp;
 		if (
 			!lastTimestamp ||
 			new Date(existing.timestamp).getTime() >= new Date(lastTimestamp).getTime()
 		) {
+			// Do not move the chat below newer conversations just because the
+			// notification message itself is older than the latest activity.
+			const currentUpdatedAt = chat?.updatedAt;
+			const updatedAt =
+				currentUpdatedAt &&
+				new Date(currentUpdatedAt).getTime() > new Date(existing.timestamp).getTime()
+					? currentUpdatedAt
+					: existing.timestamp;
 			await chatsDB.update(quote.chatId, {
 				lastMessage: {
 					id: existing.id,
@@ -122,7 +133,7 @@ async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']
 					timestamp: existing.timestamp,
 					senderId: 'system'
 				},
-				updatedAt: existing.timestamp
+				updatedAt
 			});
 		}
 		return;
@@ -378,45 +389,53 @@ router.post(
 			}
 			quotePersisted = true;
 
-			// Send system message for non-chat quote submissions
-			// Find chat between customer and expert/supplier to send notification
-			const allChats = await chatsDB.getAll();
-			const participantChats = allChats.filter(
-				(chat) =>
-					chat.participants.includes(request.customerId) && chat.participants.includes(userId)
-			);
-			const relevantChat =
-				participantChats.find((chat) =>
-					requestType === 'work'
-						? chat.workRequestId === requestId
-						: chat.materialRequestId === requestId
-				) ?? participantChats[0];
+			try {
+				// Send system message for non-chat quote submissions
+				// Find chat between customer and expert/supplier to send notification
+				const allChats = await chatsDB.getAll();
+				const participantChats = allChats.filter(
+					(chat) =>
+						chat.participants.includes(request.customerId) && chat.participants.includes(userId)
+				);
+				const relevantChat =
+					participantChats.find((chat) =>
+						requestType === 'work'
+							? chat.workRequestId === requestId
+							: chat.materialRequestId === requestId
+					) ?? participantChats[0];
 
-			if (relevantChat) {
-				const systemMessageId = uuidv4();
-				const systemMessage: Message = {
-					id: systemMessageId,
-					senderId: 'system',
-					content: `[System] A new quote "${title}" has been submitted for "${request.title}".`,
-					timestamp: new Date().toISOString(),
-					messageType: 'text',
-					// Add quoteRequestId for clickable system message
-					quoteRequestId: requestId
-				} as any;
-
-				// Save system message to chat
-				await chatsDB.createInSubcollection(relevantChat.id, 'messages', systemMessage);
-
-				// Update chat's last message
-				await chatsDB.update(relevantChat.id, {
-					lastMessage: {
+				if (relevantChat) {
+					const systemMessageId = uuidv4();
+					const systemMessage: Message = {
 						id: systemMessageId,
-						content: systemMessage.content,
-						timestamp: systemMessage.timestamp,
-						senderId: 'system'
-					},
-					updatedAt: new Date().toISOString()
-				});
+						senderId: 'system',
+						content: `[System] A new quote "${title}" has been submitted for "${request.title}".`,
+						timestamp: new Date().toISOString(),
+						messageType: 'text',
+						// Add quoteRequestId for clickable system message
+						quoteRequestId: requestId
+					} as any;
+
+					// Save system message to chat
+					await chatsDB.createInSubcollection(relevantChat.id, 'messages', systemMessage);
+
+					// Update chat's last message
+					await chatsDB.update(relevantChat.id, {
+						lastMessage: {
+							id: systemMessageId,
+							content: systemMessage.content,
+							timestamp: systemMessage.timestamp,
+							senderId: 'system'
+						},
+						updatedAt: new Date().toISOString()
+					});
+				}
+
+			} catch (notificationError: unknown) {
+				console.warn(
+					'Quote saved but the system notification failed:',
+					notificationError instanceof Error ? notificationError.message : 'unknown error'
+				);
 			}
 
 			res.status(201).json({
@@ -1223,27 +1242,39 @@ router.delete(
 				return res.status(400).json({ message: 'Cannot delete accepted quotes' });
 			}
 
-			// Delete atomically only while the quote is not accepted. A
-			// concurrent acceptance and delete then have one clear winner.
-			const deleted = await quotesDB.deleteIf(quoteId, (current) => current.status !== 'accepted');
-			if (!deleted) {
+			// Delete the quote and remove its request link in one transaction.
+			// A retry can then never find a deleted quote still listed, and a
+			// concurrent acceptance has one clear winner.
+			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
+			const deleteOutcome = await getFirestoreClient().runTransaction(
+				async (transaction): Promise<'deleted' | 'missing' | 'accepted'> => {
+					const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+					if (!quoteDoc.exists) return 'missing';
+					const currentQuote = quoteDoc.data() as Quote;
+					if (currentQuote.status === 'accepted') return 'accepted';
+
+					const requestDoc = await transaction.get(
+						requestRef.getDocumentRef(currentQuote.requestId)
+					);
+					if (requestDoc.exists) {
+						transaction.update(requestRef.getDocumentRef(currentQuote.requestId), {
+							quotes: FieldValue.arrayRemove(quoteId),
+							updatedAt: new Date().toISOString()
+						});
+					}
+					transaction.delete(quotesDB.getDocumentRef(quoteId));
+					return 'deleted';
+				}
+			);
+
+			if (deleteOutcome === 'missing') {
+				return res.status(404).json({ message: 'Quote not found' });
+			}
+			if (deleteOutcome === 'accepted') {
 				return res
 					.status(409)
 					.json({ message: 'This quote was accepted and can no longer be deleted.' });
 			}
-
-			// Remove the quote ID atomically so a concurrent publish is not lost.
-			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			await getFirestoreClient().runTransaction(async (transaction) => {
-				const requestDoc = await transaction.get(
-					requestRef.getDocumentRef(existingQuote.requestId)
-				);
-				if (!requestDoc.exists) return;
-				transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
-					quotes: FieldValue.arrayRemove(quoteId),
-					updatedAt: new Date().toISOString()
-				});
-			});
 
 			res.json({ message: 'Quote deleted successfully' });
 		} catch (error) {
@@ -1389,43 +1420,52 @@ router.post(
 				return res.status(409).json({ message: 'This request is no longer accepting new quotes.' });
 			}
 			quotePersisted = true;
+			let messageId = '';
 
-			// Create quote message in chat (QuoteMessage type)
-			const messageId = uuidv4();
-			const quoteMessage: Message = {
-				id: messageId,
-				senderId: userId,
-				content: `${title}${description ? ` - ${description}` : ''}`,
-				timestamp: new Date().toISOString(),
-				messageType: 'quote',
-				// Include file attachments in the message
-				attachments: files.length > 0 ? files : undefined,
-				// QuoteMessage specific fields
-				quoteId: quoteId,
-				requestId: requestId,
-				requestType: requestType as 'work' | 'material',
-				quoteAmount: amount ? parseFloat(amount) : undefined,
-				quoteCurrency: currency,
-				quoteValidity: validityDate.toISOString(),
-				quoteTitle: title
-			} as any; // Cast to any to include QuoteMessage fields
-
-			// Save quote message to chat
-			await chatsDB.createInSubcollection(chatId, 'messages', quoteMessage);
-
-			// Update quote with message ID
-			await quotesDB.update(quoteId, { messageId });
-
-			// Update chat's last message
-			await chatsDB.update(chatId, {
-				lastMessage: {
+			try {
+				// Create quote message in chat (QuoteMessage type)
+				messageId = uuidv4();
+				const quoteMessage: Message = {
 					id: messageId,
-					content: quoteMessage.content,
-					timestamp: quoteMessage.timestamp,
-					senderId: userId
-				},
-				updatedAt: new Date().toISOString()
-			});
+					senderId: userId,
+					content: `${title}${description ? ` - ${description}` : ''}`,
+					timestamp: new Date().toISOString(),
+					messageType: 'quote',
+					// Include file attachments in the message
+					attachments: files.length > 0 ? files : undefined,
+					// QuoteMessage specific fields
+					quoteId: quoteId,
+					requestId: requestId,
+					requestType: requestType as 'work' | 'material',
+					quoteAmount: amount ? parseFloat(amount) : undefined,
+					quoteCurrency: currency,
+					quoteValidity: validityDate.toISOString(),
+					quoteTitle: title
+				} as any; // Cast to any to include QuoteMessage fields
+
+				// Save quote message to chat
+				await chatsDB.createInSubcollection(chatId, 'messages', quoteMessage);
+
+				// Update quote with message ID
+				await quotesDB.update(quoteId, { messageId });
+
+				// Update chat's last message
+				await chatsDB.update(chatId, {
+					lastMessage: {
+						id: messageId,
+						content: quoteMessage.content,
+						timestamp: quoteMessage.timestamp,
+						senderId: userId
+					},
+					updatedAt: new Date().toISOString()
+				});
+
+			} catch (notificationError: unknown) {
+				console.warn(
+					'Quote saved but the chat message failed:',
+					notificationError instanceof Error ? notificationError.message : 'unknown error'
+				);
+			}
 
 			res.status(201).json({
 				message: 'Quote submitted successfully',

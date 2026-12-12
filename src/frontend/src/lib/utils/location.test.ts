@@ -5,6 +5,8 @@ describe('coarseLocation', () => {
 	it('keeps a bare two-part locality', () => {
 		expect(coarseLocation('Koramangala, Bengaluru')).toBe('Bengaluru');
 		expect(coarseLocation('Koramangala, New Delhi')).toBe('New Delhi');
+		expect(coarseLocation('Koramangala, HSR Layout')).toBe('HSR Layout');
+		expect(coarseLocation('Whitefield, Bengaluru, India')).toBe('Bengaluru');
 		expect(coarseLocation('12 Main St, Koramangala, Bengaluru')).toBe('');
 	});
 

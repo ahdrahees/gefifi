@@ -84,6 +84,13 @@ describe('isAllowedOAuthRedirect', () => {
 		expect(isAllowedOAuthRedirect('https://evil.example/auth/callback')).toBe(false);
 	});
 
+	test('ignores scheme-less ALLOWED_ORIGINS entries instead of matching null', () => {
+		process.env.NODE_ENV = 'production';
+		process.env.ALLOWED_ORIGINS = 'staging.example.com:3000';
+		expect(isAllowedOAuthRedirect('https://staging.example.com/auth/callback')).toBe(false);
+		expect(isAllowedOAuthRedirect('https://gefifi.at0.app/auth/callback')).toBe(true);
+	});
+
 	test('allows local development origins outside production', () => {
 		process.env.NODE_ENV = 'development';
 		delete process.env.ALLOWED_ORIGINS;

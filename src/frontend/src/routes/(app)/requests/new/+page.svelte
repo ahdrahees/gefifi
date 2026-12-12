@@ -443,7 +443,6 @@
 				)
 		)
 	);
-	let skipUnsavedGuard = false;
 	const hasUnsavedChanges = $derived(
 		(hasWorkContent && !createdIds.work) ||
 			(hasMaterialContent && !createdIds.material)
@@ -455,7 +454,7 @@
 	}
 
 	beforeNavigate((navigation) => {
-		if (skipUnsavedGuard || !hasUnsavedChanges) return;
+		if (!hasUnsavedChanges) return;
 		// The window handler covers full-page unloads.
 		if (navigation.type === 'leave') return;
 		const to = navigation.to?.url;
@@ -733,7 +732,6 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				skipUnsavedGuard = true;
 				await goto(resolve(completedHref as '/'));
 				return;
 			}
@@ -775,7 +773,6 @@
 			createdIds.work = created.id;
 			const href = `/requests/${encodeURIComponent(created.id)}?type=work`;
 			await completeHandoff(href, 'Request created');
-			skipUnsavedGuard = true;
 			await goto(resolve(href as '/'));
 		} catch (cause) {
 			if (!createdIds.work) {
@@ -802,7 +799,6 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				skipUnsavedGuard = true;
 				await goto(resolve(completedHref as '/'));
 				return;
 			}
@@ -853,7 +849,6 @@
 				}
 			}
 
-			skipUnsavedGuard = true;
 			await goto(resolve(href as '/'));
 		} catch (cause) {
 			if (!createdIds.material) {

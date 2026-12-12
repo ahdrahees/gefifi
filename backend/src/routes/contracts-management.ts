@@ -357,13 +357,13 @@ router.put(
                     ? workRequestsDB
                     : materialRequestsDB;
                 if (requestId) {
-                    const request = await requestCollection.findById(requestId);
-                    if (request?.activeContractId === contractId) {
-                        await requestCollection.update(requestId, {
-                            activeContractId: null,
-                            updatedAt: now
-                        });
-                    }
+                    // Compare and clear in one transaction so a replacement
+                    // award created concurrently is not overwritten.
+                    await requestCollection.updateIf(
+                        requestId,
+                        (current) => current.activeContractId === contractId,
+                        { activeContractId: null, updatedAt: now }
+                    );
                 }
             }
 

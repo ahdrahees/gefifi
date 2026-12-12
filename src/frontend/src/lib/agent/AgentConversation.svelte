@@ -89,6 +89,7 @@
 
 	let loadingId = $state<string | null>(null);
 	let lastFetchedId: string | null = null;
+	let loadToken = 0;
 	let sending = $state(false);
 	let error = $state<{ sessionId: string | null; message: string } | null>(null);
 	let loadError = $state<{ sessionId: string; message: string } | null>(null);
@@ -139,13 +140,14 @@
 		if (lastFetchedId === id || sessionEventsState[id]) return;
 
 		let cancelled = false;
+		const token = ++loadToken;
 		lastFetchedId = id;
 		loadingId = id;
 		loadError = null;
 
 		void fetchSession(userId, id)
 			.catch((cause) => {
-				if (cancelled) return;
+				if (cancelled || token !== loadToken) return;
 				lastFetchedId = null;
 				const described = describeLoadError(cause);
 				loadErrorRetryable = described.retryable;
@@ -153,7 +155,7 @@
 				console.error('[AgentConversation] Failed to fetch session:', cause);
 			})
 			.finally(() => {
-				if (loadingId === id) loadingId = null;
+				if (token === loadToken && loadingId === id) loadingId = null;
 			});
 
 		return () => {
@@ -204,18 +206,24 @@
 		if (!id || !userId || !isValidSessionId(id)) return;
 		loadError = null;
 		loadErrorRetryable = false;
+		const token = ++loadToken;
 		lastFetchedId = id;
 		loadingId = id;
 		try {
 			await fetchSession(userId, id);
 		} catch (cause) {
-			if (id !== activeSessionId) return;
-			lastFetchedId = null;
+			if (token !== loadToken) return;
+			// This failed attempt must stay retryable even if the user moved to
+			// another session. Only the visible error is scoped to the session
+			// currently on screen.
+			if (lastFetchedId === id) lastFetchedId = null;
 			const described = describeLoadError(cause);
-			loadErrorRetryable = described.retryable;
-			loadError = { sessionId: id, message: described.message };
+			if (id === activeSessionId) {
+				loadErrorRetryable = described.retryable;
+				loadError = { sessionId: id, message: described.message };
+			}
 		} finally {
-			if (id === activeSessionId && loadingId === id) loadingId = null;
+			if (token === loadToken && loadingId === id) loadingId = null;
 		}
 	}
 

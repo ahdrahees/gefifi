@@ -1,13 +1,9 @@
+import { randomId } from '$lib/utils/random-id';
+
 export const GOOGLE_OAUTH_NONCE_KEY = 'gefifi:google-oauth-nonce';
 
-function randomNonce(): string {
-	if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-	const bytes = crypto.getRandomValues(new Uint8Array(16));
-	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 export function createGoogleOAuthNonce(): string {
-	return randomNonce();
+	return randomId();
 }
 
 export function storeGoogleOAuthNonce(nonce: string): void {

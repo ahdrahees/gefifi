@@ -1,4 +1,4 @@
-import { FirestoreCollection } from '../../data';
+import { contractsDB, quotesDB } from '../../data';
 import type { Contract, Quote } from '../../interfaces';
 
 type SelectionQuote = Pick<Quote, 'requestId' | 'requestType' | 'status' | 'expertSupplierId'>;
@@ -40,8 +40,6 @@ export function isSelectedProviderFrom(
 	});
 }
 
-const quotesDB = new FirestoreCollection<Quote>('quotes');
-const contractsDB = new FirestoreCollection<Contract>('contracts');
 
 /** Loads only the quotes and contracts for one request, then applies the rule. */
 export async function isSelectedProvider(
