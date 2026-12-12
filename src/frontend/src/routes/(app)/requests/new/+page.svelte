@@ -228,6 +228,23 @@
 		return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : '';
 	}
 
+	function blockLettersInDate(event: KeyboardEvent) {
+		// The date picker falls back to the focused day when its text cannot be
+		// parsed, which silently turned invalid input into today's date.
+		if (
+			event.key.length === 1 &&
+			/[a-z]/i.test(event.key) &&
+			!event.metaKey &&
+			!event.ctrlKey
+		) {
+			event.preventDefault();
+		}
+	}
+
+	function blockLettersInPaste(event: ClipboardEvent) {
+		if (/[a-z]/i.test(event.clipboardData?.getData('text') ?? '')) event.preventDefault();
+	}
+
 	/** Parse a `YYYY-MM-DD` draft date; ignore anything else. */
 	function dateValues(value: unknown): DateValue[] {
 		if (typeof value !== 'string') return [];
@@ -244,6 +261,13 @@
 		const first = value[0];
 		return first ? first.toString().slice(0, 10) : '';
 	}
+
+	const todayDate = (() => {
+		const now = new Date();
+		const month = String(now.getMonth() + 1).padStart(2, '0');
+		const day = String(now.getDate()).padStart(2, '0');
+		return parseDate(`${now.getFullYear()}-${month}-${day}`);
+	})();
 
 	function startOfToday(): number {
 		const now = new Date();
@@ -274,6 +298,8 @@
 	function validateWorkForm(form: WorkFormState): WorkErrors {
 		const errors: WorkErrors = {};
 		if (!form.title.trim()) errors.title = 'Add a short title.';
+		else if (form.title.trim().length > 140)
+			errors.title = 'Keep the title to 140 characters or fewer.';
 		if (!form.description.trim())
 			errors.description = 'Describe the work so quotes are comparable.';
 		if (!form.location.trim()) errors.location = 'Add the site location.';
@@ -297,6 +323,8 @@
 	function validateMaterialForm(form: MaterialFormState): MaterialValidation {
 		const errors: MaterialErrors = {};
 		if (!form.title.trim()) errors.title = 'Add a short title.';
+		else if (form.title.trim().length > 140)
+			errors.title = 'Keep the title to 140 characters or fewer.';
 		if (!form.description.trim())
 			errors.description = 'Describe the materials and any quality requirements.';
 		if (!form.deliveryLocation.trim()) errors.deliveryLocation = 'Add a delivery location.';
@@ -307,7 +335,6 @@
 			errors.expirationDate = 'Expiration must be today or later.';
 
 		const items: Record<string, MaterialItemErrors> = {};
-		let hasCompleteItem = false;
 		for (const item of form.items) {
 			const row: MaterialItemErrors = {};
 			if (!item.itemName.trim()) row.itemName = 'Add the item name.';
@@ -317,10 +344,15 @@
 			else if (quantityIsZeroOrNegative(quantity))
 				row.quantity = 'Quantity must be greater than zero.';
 
-			if (!row.itemName && !row.quantity) hasCompleteItem = true;
 			if (row.itemName || row.quantity) items[item.id] = row;
 		}
-		if (!hasCompleteItem) errors.items = 'Add at least one item with a name and quantity.';
+		// Only show the empty-list error when the user has not entered any item
+		// content at all. A filled row with quantity 0 already has its own,
+		// accurate error and should not also be called missing.
+		const hasAnyItemContent = form.items.some(
+			(item) => item.itemName.trim() || item.quantity.trim()
+		);
+		if (!hasAnyItemContent) errors.items = 'Add at least one item with a name and quantity.';
 
 		if (form.attachments.length > MAX_MATERIAL_FILES)
 			errors.attachments = `Add at most ${MAX_MATERIAL_FILES} files.`;
@@ -375,6 +407,38 @@
 	const showMaterialSummary = $derived(attempted.material && hasMaterialErrors);
 	const activeCreated = $derived(createdType === activeType && createdId.length > 0);
 	const canSubmit = $derived(!submitting && createdType !== activeType);
+
+	const hasWorkContent = $derived(
+		Boolean(
+			workForm.title.trim() ||
+				workForm.description.trim() ||
+				workForm.location.trim() ||
+				workForm.expectedCost.trim() ||
+				workForm.timeline.trim() ||
+				workForm.materialsSuggested.trim() ||
+				workForm.images.length > 0 ||
+				workForm.expirationDate.length > 0
+		)
+	);
+	const hasMaterialContent = $derived(
+		Boolean(
+			materialForm.title.trim() ||
+				materialForm.description.trim() ||
+				materialForm.deliveryLocation.trim() ||
+				materialForm.deliveryDate.length > 0 ||
+				materialForm.expirationDate.length > 0 ||
+				materialForm.attachments.length > 0 ||
+				materialForm.items.some((item) => item.itemName.trim() || item.quantity.trim())
+		)
+	);
+	const hasUnsavedChanges = $derived(
+		!createdId && (hasWorkContent || hasMaterialContent)
+	);
+
+	function handleBeforeUnload(event: BeforeUnloadEvent) {
+		event.preventDefault();
+		event.returnValue = '';
+	}
 
 	const workCategoryItems = $derived.by(() => {
 		const items: Array<{ label: string; value: string }> = WORK_CATEGORIES.map((category) => ({
@@ -777,8 +841,10 @@
 </script>
 
 <svelte:head>
-	<title>New request | GEFIFI</title>
+	<title>New request · Gefifi</title>
 </svelte:head>
+
+<svelte:window onbeforeunload={hasUnsavedChanges ? handleBeforeUnload : undefined} />
 
 {#snippet datePanel()}
 	<DatePickerPositioner>
@@ -968,6 +1034,7 @@
 						<Input
 							id="work-title"
 							bind:value={workForm.title}
+							maxlength={140}
 							placeholder="e.g. Bathroom waterproofing — 2BHK"
 							aria-invalid={!!workErrors.title}
 						/>
@@ -1078,6 +1145,7 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={workForm.expirationDate}
+							min={todayDate}
 							name="work-expiration-date"
 						>
 							<DatePickerLabel>
@@ -1085,6 +1153,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No expiry"
 								clearLabel="Clear expiration date"
 								triggerLabel="Open calendar"
@@ -1195,6 +1264,7 @@
 						<Input
 							id="material-title"
 							bind:value={materialForm.title}
+							maxlength={140}
 							placeholder="e.g. Cement and steel for the first slab"
 							aria-invalid={!!materialErrors.title}
 						/>
@@ -1273,6 +1343,7 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.deliveryDate}
+							min={todayDate}
 							name="material-delivery-date"
 						>
 							<DatePickerLabel>
@@ -1280,6 +1351,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No preference"
 								clearLabel="Clear delivery date"
 								triggerLabel="Open calendar"
@@ -1296,6 +1368,7 @@
 							class="w-full"
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.expirationDate}
+							min={todayDate}
 							name="material-expiration-date"
 						>
 							<DatePickerLabel>
@@ -1303,6 +1376,7 @@
 								<span class="text-muted-foreground font-normal">(optional)</span>
 							</DatePickerLabel>
 							<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 								placeholder="No expiry"
 								clearLabel="Clear expiration date"
 								triggerLabel="Open calendar"

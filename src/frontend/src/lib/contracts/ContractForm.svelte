@@ -113,6 +113,23 @@
 		]
 	});
 
+	function blockLettersInDate(event: KeyboardEvent) {
+		// The date picker falls back to the focused day when its text cannot be
+		// parsed, which silently turned invalid input into today's date.
+		if (
+			event.key.length === 1 &&
+			/[a-z]/i.test(event.key) &&
+			!event.metaKey &&
+			!event.ctrlKey
+		) {
+			event.preventDefault();
+		}
+	}
+
+	function blockLettersInPaste(event: ClipboardEvent) {
+		if (/[a-z]/i.test(event.clipboardData?.getData('text') ?? '')) event.preventDefault();
+	}
+
 	function dateValues(value: string | null | undefined): DateValue[] {
 		if (!value) return [];
 		const dateOnly = value.trim().slice(0, 10);
@@ -162,6 +179,9 @@
 	let warrantyPeriod = $state(starting.warrantyPeriod ?? '');
 	let cancellationPolicy = $state(starting.cancellationPolicy ?? '');
 	let termsAndConditions = $state(starting.termsAndConditions ?? '');
+
+	const todayDate = parseDate(todayString());
+	const completionMin = $derived(startDate[0] ?? todayDate);
 
 	let newFiles = $state<File[]>([]);
 	let removedAttachmentNames = $state<string[]>([]);
@@ -476,6 +496,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={contractDate}
+				min={todayDate}
 				name="contract-date"
 				disabled={submitting}
 			>
@@ -484,6 +505,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear contract date"
 					triggerLabel="Open calendar"
@@ -568,6 +590,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={startDate}
+				min={todayDate}
 				name="contract-start-date"
 				disabled={submitting}
 			>
@@ -576,6 +599,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear start date"
 					triggerLabel="Open calendar"
@@ -592,6 +616,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={expectedCompletionDate}
+				min={completionMin}
 				name="contract-completion-date"
 				disabled={submitting}
 			>
@@ -600,6 +625,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear completion date"
 					triggerLabel="Open calendar"
