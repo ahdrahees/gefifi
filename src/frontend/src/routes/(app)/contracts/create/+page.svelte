@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -101,9 +101,48 @@
 				: 'Provider'
 	);
 
+	/**
+	 * Quote terms are stored as JSON for the quote cart. Contract fields are
+	 * plain text, so map the known keys instead of copying the serialization
+	 * into the legal terms textarea.
+	 */
+	function readableQuoteTerms(quote: Quote | null): {
+		paymentTerms?: string;
+		termsAndConditions?: string;
+	} {
+		const raw = quote?.additionalTerms?.trim();
+		if (!raw) return {};
+
+		if (raw.startsWith('{')) {
+			try {
+				const parsed: unknown = JSON.parse(raw);
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+					const values = parsed as Record<string, unknown>;
+					const read = (key: string): string =>
+						typeof values[key] === 'string' ? values[key].trim() : '';
+					const paymentTerms = read('paymentTerms');
+					const lines = [
+						read('deliveryTime') ? `Delivery: ${read('deliveryTime')}` : '',
+						read('warranty') ? `Warranty: ${read('warranty')}` : '',
+						read('notes') ? `Notes: ${read('notes')}` : ''
+					].filter(Boolean);
+					return {
+						paymentTerms: paymentTerms || undefined,
+						termsAndConditions: lines.length > 0 ? lines.join('\n') : undefined
+					};
+				}
+			} catch {
+				// Legacy plain-text terms may look like JSON; keep them verbatim.
+			}
+		}
+
+		return { termsAndConditions: raw };
+	}
+
 	const initialContract = $derived.by((): Partial<Contract> | null => {
 		if (!request || !requestType || !providerId) return null;
 		const today = todayString();
+		const quoteTerms = readableQuoteTerms(acceptedQuote);
 		return {
 			customerId: request.customerId,
 			expertSupplierId: providerId,
@@ -115,7 +154,8 @@
 			startDate: today,
 			expectedCompletionDate: suggestedCompletion(request, requestType),
 			totalAmount: acceptedQuote?.amount,
-			termsAndConditions: acceptedQuote?.additionalTerms?.trim() ?? ''
+			paymentTerms: quoteTerms.paymentTerms,
+			termsAndConditions: quoteTerms.termsAndConditions
 		};
 	});
 
@@ -681,8 +721,9 @@
 	}
 
 	// The (app) layout only mounts children after the session is restored, so
-	// navigation is the right place to start a customer-owned load.
-	afterNavigate(() => {
+	// an effect covers direct loads and query changes for this customer-owned
+	// form.
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 		if (!user || !token || user.userType !== 'customer') return;
@@ -737,7 +778,7 @@
 {/snippet}
 
 <svelte:head>
-	<title>New contract | GEFIFI</title>
+	<title>New contract · Gefifi</title>
 </svelte:head>
 
 <div class="mx-auto flex w-full max-w-3xl flex-col gap-5">
