@@ -727,8 +727,13 @@ const workSpecs: WorkSpec[] = [
 		status: 'awaiting_quotes',
 		daysAgo: 6,
 		images: 2,
-		experts: ['local-expert-lakshmi', 'local-expert-kiran'],
-		quoteStatuses: ['submitted', 'under_review', 'submitted', 'revised'],
+		experts: [
+			'local-expert-lakshmi',
+			'local-expert-lakshmi',
+			'local-expert-kiran',
+			'local-expert-kiran'
+		],
+		quoteStatuses: ['revised', 'submitted', 'submitted', 'submitted'],
 		expirationDays: 15
 	},
 	{
@@ -982,6 +987,11 @@ for (const spec of workSpecs) {
 	for (let index = 0; index < quoteStatuses.length; index += 1) {
 		const author = experts[index % Math.max(1, experts.length)] ?? 'local-expert';
 		const status = quoteStatuses[index];
+		const previousAuthor = index > 0 ? experts[index - 1] : undefined;
+		const isRevisionChild =
+			status === 'submitted' &&
+			quoteStatuses[index - 1] === 'revised' &&
+			previousAuthor === author;
 		const amount = Math.round(spec.budget * quoteFactor[index % quoteFactor.length]);
 		const quoteId = `q-${spec.id}-${index + 1}`;
 		const submitted = iso(-Math.max(0, spec.daysAgo - 1), 3 + index * 5);
@@ -1003,8 +1013,8 @@ for (const spec of workSpecs) {
 				files: index === 0 ? [file(quoteId, 'quotation.pdf')] : [],
 				submittedAt: submitted,
 				updatedAt: submitted,
-				version: status === 'revised' ? 2 : 1,
-				parentQuoteId: status === 'revised' ? `q-${spec.id}-1` : undefined
+				version: isRevisionChild ? 2 : 1,
+				parentQuoteId: isRevisionChild ? `q-${spec.id}-${index}` : undefined
 			})
 		);
 		quoteIds.push(quoteId);
@@ -1148,7 +1158,7 @@ const materialSpecs: MaterialSpec[] = [
 		quoteStatuses: ['accepted', 'rejected'],
 		contractStatus: 'in_progress',
 		expirationDays: 10,
-		linkedWorkRequestId: 'wr-extra-flooring'
+		linkedWorkRequestId: 'wr-extra-wardrobe'
 	},
 	{
 		id: 'mr-extra-ply',
@@ -1343,8 +1353,12 @@ const materialSpecs: MaterialSpec[] = [
 		],
 		status: 'quoting',
 		daysAgo: 5,
-		suppliers: ['local-supplier-sanitary', 'local-supplier-tilehouse'],
-		quoteStatuses: ['submitted', 'revised'],
+		suppliers: [
+			'local-supplier-tilehouse',
+			'local-supplier-tilehouse',
+			'local-supplier-sanitary'
+		],
+		quoteStatuses: ['revised', 'submitted', 'submitted'],
 		expirationDays: 12
 	},
 	{
@@ -1454,6 +1468,11 @@ for (const spec of materialSpecs) {
 	for (let index = 0; index < quoteStatuses.length; index += 1) {
 		const author = suppliers[index % Math.max(1, suppliers.length)] ?? 'local-supplier';
 		const status = quoteStatuses[index];
+		const previousAuthor = index > 0 ? suppliers[index - 1] : undefined;
+		const isRevisionChild =
+			status === 'submitted' &&
+			quoteStatuses[index - 1] === 'revised' &&
+			previousAuthor === author;
 		const amount = Math.round(
 			(materialBudgets[spec.id] ?? 12000 * spec.items.length) *
 				quoteFactor[index % quoteFactor.length]
@@ -1478,8 +1497,8 @@ for (const spec of materialSpecs) {
 				files: index === 0 ? [file(quoteId, 'material-quote.pdf')] : [],
 				submittedAt: submitted,
 				updatedAt: submitted,
-				version: status === 'revised' ? 2 : 1,
-				parentQuoteId: status === 'revised' ? `q-${spec.id}-1` : undefined
+				version: isRevisionChild ? 2 : 1,
+				parentQuoteId: isRevisionChild ? `q-${spec.id}-${index}` : undefined
 			})
 		);
 		quoteIds.push(quoteId);
@@ -1822,7 +1841,7 @@ const chatSpecs: ChatSpec[] = [
 				hours: 2,
 				messageType: 'quote',
 				quote: {
-					id: 'q-mr-extra-ultratech-1',
+					id: 'q-mr-extra-ultratech-2',
 					requestId: 'mr-extra-ultratech',
 					requestType: 'material',
 					amount: 21080,
