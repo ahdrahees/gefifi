@@ -87,9 +87,7 @@ function mintDevToken(user: DevUser, secret: string): string {
 	};
 	const header = encodeBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
 	const body = encodeBase64Url(JSON.stringify(payload));
-	const signature = createHmac('sha256', secret)
-		.update(`${header}.${body}`)
-		.digest('base64url');
+	const signature = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
 	return `${header}.${body}.${signature}`;
 }
 
@@ -113,7 +111,7 @@ async function listSeededUsers(config: {
 			) as Record<string, unknown>;
 			const profile = (fields.profile ?? {}) as Record<string, unknown>;
 			return {
-				id: typeof fields.id === 'string' ? fields.id : doc.name.split('/').pop() ?? '',
+				id: typeof fields.id === 'string' ? fields.id : (doc.name.split('/').pop() ?? ''),
 				email: typeof fields.email === 'string' ? fields.email : '',
 				userType: typeof fields.userType === 'string' ? fields.userType : '',
 				phoneNumber: typeof fields.phoneNumber === 'string' ? fields.phoneNumber : '',
@@ -133,14 +131,12 @@ async function listSeededUsers(config: {
 				user.isActive &&
 				order[user.userType] !== undefined
 		)
-		.sort(
-			(a, b) => order[a.userType] - order[b.userType] || a.name.localeCompare(b.name)
-		);
+		.sort((a, b) => order[a.userType] - order[b.userType] || a.name.localeCompare(b.name));
 }
 
 function isAllowedDevLoginClient(req: { socket: { remoteAddress?: string } }): boolean {
-	const address = req.socket.remoteAddress ?? '';
-	if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') {
+	const address = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+	if (address === '127.0.0.1' || address === '::1') {
 		return true;
 	}
 	// Tailscale CGNAT range, used by the remote local-QA host.
@@ -164,7 +160,9 @@ function devTestLoginPlugin(): Plugin {
 				};
 
 				if (!isAllowedDevLoginClient(req)) {
-					return send(403, { message: 'Dev test login is only available from this machine or Tailscale.' });
+					return send(403, {
+						message: 'Dev test login is only available from this machine or Tailscale.'
+					});
 				}
 
 				const config = devConfig();
