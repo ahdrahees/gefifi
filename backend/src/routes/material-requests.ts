@@ -38,7 +38,7 @@ export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'
  */
 
 /** Suppliers who have not expressed interest only see a coarse location. */
-function redactLocationForViewer(
+export function redactMaterialRequestLocation(
 	request: MaterialRequest,
 	user: JwtPayload
 ): MaterialRequest {
@@ -132,7 +132,7 @@ router.get(
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
 			res.status(200).json(
-				sortedMaterialRequests.map((request) => redactLocationForViewer(request, user))
+				sortedMaterialRequests.map((request) => redactMaterialRequestLocation(request, user))
 			);
 		} catch (error: unknown) {
 			console.error('Error fetching material requests:', error);
@@ -298,7 +298,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this material request.' });
 			}
 
-			res.status(200).json(redactLocationForViewer(materialRequest, user));
+			res.status(200).json(redactMaterialRequestLocation(materialRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching material request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';

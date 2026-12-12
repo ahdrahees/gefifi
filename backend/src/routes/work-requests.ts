@@ -28,7 +28,7 @@ export const WORK_DISCOVERY_STATUSES: readonly string[] = [
  */
 
 /** Providers who have not expressed interest only see a coarse location. */
-function redactLocationForViewer(request: WorkRequest, user: JwtPayload): WorkRequest {
+export function redactWorkRequestLocation(request: WorkRequest, user: JwtPayload): WorkRequest {
 	const canSeeExact =
 		request.customerId === user.id ||
 		Boolean(request.interestedExperts?.includes(user.id)) ||
@@ -117,7 +117,7 @@ router.get(
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
 			res.status(200).json(
-				sortedWorkRequests.map((request) => redactLocationForViewer(request, user))
+				sortedWorkRequests.map((request) => redactWorkRequestLocation(request, user))
 			);
 		} catch (error: unknown) {
 			console.error('Error fetching work requests:', error);
@@ -269,7 +269,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this work request.' });
 			}
 
-			res.status(200).json(redactLocationForViewer(workRequest, user));
+			res.status(200).json(redactWorkRequestLocation(workRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching work request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';

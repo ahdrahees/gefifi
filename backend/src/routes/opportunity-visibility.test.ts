@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { MaterialRequest, WorkRequest } from '../interfaces';
-import { canViewWorkRequest } from './work-requests';
-import { canViewMaterialRequest } from './material-requests';
+import { canViewWorkRequest, redactWorkRequestLocation } from './work-requests';
+import { canViewMaterialRequest, redactMaterialRequestLocation } from './material-requests';
 
 const customerId = 'customer-1';
 const expertId = 'expert-1';
@@ -122,5 +122,50 @@ describe('canViewMaterialRequest', () => {
 
 		expect(canViewMaterialRequest(materialRequest(), owner)).toBe(true);
 		expect(canViewMaterialRequest(materialRequest(), otherCustomer)).toBe(false);
+	});
+});
+
+describe('generic request location redaction', () => {
+	const owner = { id: customerId, userType: 'customer' as const };
+	const interestedExpert = { id: expertId, userType: 'expert' as const };
+	const unassociatedExpert = { id: 'expert-2', userType: 'expert' as const };
+	const interestedSupplier = { id: supplierId, userType: 'supplier' as const };
+	const unassociatedSupplier = { id: 'supplier-2', userType: 'supplier' as const };
+
+	test('keeps the exact work location for the owner and interested experts', () => {
+		const request = workRequest({ location: '12 Main St, Bengaluru' });
+		expect(redactWorkRequestLocation(request, owner).location).toBe('12 Main St, Bengaluru');
+		expect(
+			redactWorkRequestLocation(
+				workRequest({ location: '12 Main St, Bengaluru', interestedExperts: [expertId] }),
+				interestedExpert
+			).location
+		).toBe('12 Main St, Bengaluru');
+	});
+
+	test('redacts the work location for an unassociated expert', () => {
+		expect(
+			redactWorkRequestLocation(workRequest({ location: '12 Main St, Bengaluru' }), unassociatedExpert)
+				.location
+		).toBe('Location shared after interest');
+	});
+
+	test('keeps or redacts the material location by relationship', () => {
+		const request = materialRequest({ deliveryLocation: '12 Main St, Bengaluru' });
+		expect(redactMaterialRequestLocation(request, owner).deliveryLocation).toBe(
+			'12 Main St, Bengaluru'
+		);
+		expect(
+			redactMaterialRequestLocation(
+				materialRequest({
+					deliveryLocation: '12 Main St, Bengaluru',
+					interestedSuppliers: [supplierId]
+				}),
+				interestedSupplier
+			).deliveryLocation
+		).toBe('12 Main St, Bengaluru');
+		expect(redactMaterialRequestLocation(request, unassociatedSupplier).deliveryLocation).toBe(
+			'Location shared after interest'
+		);
 	});
 });
