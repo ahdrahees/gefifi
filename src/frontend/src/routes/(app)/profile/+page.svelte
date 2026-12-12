@@ -689,7 +689,9 @@
 							<Field invalid={!!formErrors.email}>
 								<FieldLabel>
 									Email
-									<span class="text-muted-foreground font-normal">(optional)</span>
+									<span class="text-muted-foreground font-normal">
+										{emailLocked ? '(managed by Google)' : '(optional)'}
+									</span>
 								</FieldLabel>
 								<Input
 									bind:value={form.email}
@@ -704,7 +706,7 @@
 								{:else}
 									<FieldHelperText>
 										{emailLocked
-											? 'This email is used for Google sign-in.'
+											? 'This email comes from your Google account and cannot be edited here.'
 											: 'Used for account recovery. You can leave it blank.'}
 									</FieldHelperText>
 								{/if}
@@ -857,7 +859,10 @@
 					<CardBody class="flex items-start gap-3">
 						<PhoneIcon class="text-muted-foreground mt-0.5 shrink-0" size={16} aria-hidden="true" />
 						<p class="caption text-muted-foreground">
-							{#if phoneDisplay}
+							{#if emailLocked}
+								Your Google email and verified phone number are managed by your sign-in provider
+								and stay read-only here.
+							{:else if phoneDisplay}
 								Your verified phone number stays read-only. Use the email field for an additional
 								contact.
 							{:else}

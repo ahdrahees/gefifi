@@ -41,6 +41,15 @@
 	let isLoading = $state(false);
 	let errorMessage = $state('');
 
+	// A profile with a name and a contact/location detail has already been
+	// through this step. The form is only for new accounts.
+	const profileComplete = $derived(
+		Boolean(
+			currentUser?.profile?.fullName?.trim() &&
+				(currentUser.profile.phoneNumber?.trim() || currentUser.profile.location?.trim())
+		)
+	);
+
 	// Editable values live here; anything untouched falls back to the account
 	// data already on file, so the form pre-fills without copying state in an
 	// effect (which would race the session restore).
@@ -111,6 +120,10 @@
 
 		if (!auth.isAuthenticated) {
 			goto(loginPath); // If not authenticated, redirect to login
+			return;
+		}
+		if (profileComplete) {
+			goto(resolve('/home'), { replaceState: true });
 		}
 	});
 
@@ -187,6 +200,10 @@
 		goto(resolve('/auth/login'), { replaceState: true });
 	}
 </script>
+
+<svelte:head>
+	<title>Complete your profile · Gefifi</title>
+</svelte:head>
 
 <div class="bg-canvas flex min-h-dvh flex-col items-center justify-center px-4 py-10 sm:px-6">
 	<div class="w-full max-w-2xl">
