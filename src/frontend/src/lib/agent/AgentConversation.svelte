@@ -92,6 +92,7 @@
 	let sending = $state(false);
 	let error = $state<{ sessionId: string | null; message: string } | null>(null);
 	let loadError = $state<{ sessionId: string; message: string } | null>(null);
+	let loadErrorRetryable = $state(false);
 	let scrollEl = $state<HTMLDivElement | undefined>(undefined);
 
 	const isLoading = $derived(loadingId !== null && loadingId === activeSessionId);
@@ -112,6 +113,7 @@
 
 		if (!id || !userId) return;
 		if (!isValidSessionId(id)) {
+			loadErrorRetryable = false;
 			loadError = {
 				sessionId: id,
 				message:
@@ -130,6 +132,7 @@
 			.catch((cause) => {
 				if (cancelled) return;
 				lastFetchedId = null;
+				loadErrorRetryable = !(cause instanceof ApiError && cause.status === 404);
 				loadError = {
 					sessionId: id,
 					message:
@@ -183,6 +186,31 @@
 		closeAgent();
 		inlineAgentState.sessionId = null;
 		void goto(resolve('/agent'));
+	}
+
+	async function retrySessionLoad() {
+		const id = activeSessionId;
+		const userId = authState.user?.id;
+		if (!id || !userId || !isValidSessionId(id)) return;
+		loadError = null;
+		loadErrorRetryable = false;
+		lastFetchedId = id;
+		loadingId = id;
+		try {
+			await fetchSession(userId, id);
+		} catch (cause) {
+			lastFetchedId = null;
+			loadErrorRetryable = !(cause instanceof ApiError && cause.status === 404);
+			loadError = {
+				sessionId: id,
+				message:
+					cause instanceof ApiError && cause.status === 404
+						? 'This session no longer exists. It may have been deleted. Start a new chat or open your history.'
+						: 'This conversation could not be loaded. Check your connection and try again.'
+			};
+		} finally {
+			if (loadingId === id) loadingId = null;
+		}
 	}
 
 	function openSession(id: string) {
@@ -282,6 +310,11 @@
 					<AlertDescription>{visibleLoadError}</AlertDescription>
 				</AlertContent>
 				<AlertActions class="mt-0 shrink-0">
+					{#if loadErrorRetryable}
+						<Button variant="outline" size="sm" class="btn-secondary" onclick={retrySessionLoad}>
+							Retry
+						</Button>
+					{/if}
 					<Button variant="outline" size="sm" class="btn-secondary" onclick={openHistory}>
 						Back to Ask Gefifi
 					</Button>

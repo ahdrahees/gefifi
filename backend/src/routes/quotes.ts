@@ -2,7 +2,12 @@ import { Router, Request, Response } from 'express';
 import { FieldValue } from '@google-cloud/firestore';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { Quote, WorkRequest, MaterialRequest, User, Message, Contract } from '../interfaces';
-import { FileValidationError, assertFileContentType, uploadFile } from '../file-storage';
+import {
+	FileValidationError,
+	assertFileContentType,
+	deleteUploadedFile,
+	uploadFile
+} from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
@@ -103,7 +108,28 @@ async function sendQuoteStatusNotification(
 		'messages',
 		messageId
 	);
-	if (existing) return;
+	if (existing) {
+		// The message may have been saved in a previous attempt while the chat
+		// last-message update failed. Repair it without moving the chat
+		// backwards past a newer message.
+		const chat = await chatsDB.findById(quote.chatId);
+		const lastTimestamp = chat?.lastMessage?.timestamp;
+		if (
+			!lastTimestamp ||
+			new Date(existing.timestamp).getTime() >= new Date(lastTimestamp).getTime()
+		) {
+			await chatsDB.update(quote.chatId, {
+				lastMessage: {
+					id: existing.id,
+					content: existing.content,
+					timestamp: existing.timestamp,
+					senderId: 'system'
+				},
+				updatedAt: existing.timestamp
+			});
+		}
+		return;
+	}
 
 	let content = '';
 	switch (status) {
@@ -286,10 +312,12 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
+			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
+					uploadedFilePaths.push(filePath);
 					files.push({
 						fileName: file.originalname,
 						filePath: filePath,
@@ -328,29 +356,31 @@ router.post(
 			// document must never be readable for acceptance before the request
 			// references it.
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			let published = false;
-			await getFirestoreClient().runTransaction(async (transaction) => {
-				const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
-				if (!requestDoc.exists) return;
-				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
-				if (!isQuotingStatus(requestType, currentRequest.status)) return;
+			const publishOutcome = await getFirestoreClient().runTransaction(
+				async (transaction): Promise<'published' | 'conflict'> => {
+					const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
+					if (!requestDoc.exists) return 'conflict';
+					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+					if (!isQuotingStatus(requestType, currentRequest.status)) return 'conflict';
 
-				transaction.create(quotesDB.getDocumentRef(quoteId), quote);
-				const nextStatus =
-					currentRequest.status === 'open'
-						? requestType === 'work'
-							? 'awaiting_quotes'
-							: 'quoting'
-						: currentRequest.status;
-				transaction.update(requestRef.getDocumentRef(requestId), {
-					quotes: FieldValue.arrayUnion(quoteId),
-					status: nextStatus,
-					updatedAt: new Date().toISOString()
-				});
-				published = true;
-			});
+					transaction.create(quotesDB.getDocumentRef(quoteId), quote);
+					const nextStatus =
+						currentRequest.status === 'open'
+							? requestType === 'work'
+								? 'awaiting_quotes'
+								: 'quoting'
+							: currentRequest.status;
+					transaction.update(requestRef.getDocumentRef(requestId), {
+						quotes: FieldValue.arrayUnion(quoteId),
+						status: nextStatus,
+						updatedAt: new Date().toISOString()
+					});
+					return 'published';
+				}
+			);
 
-			if (!published) {
+			if (publishOutcome === 'conflict') {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
 				return res
 					.status(409)
 					.json({ message: 'This request is no longer accepting new quotes.' });
@@ -769,114 +799,125 @@ router.put(
 
 			if (nextStatus === 'accepted') {
 				const now = new Date().toISOString();
-				let conflict: { status: number; message: string } | null = null;
-				let accepted = false;
 
-				// The winning quote and the request transition must be one
-				// transaction. Otherwise a crash between them can leave a
-				// contracted request with no accepted quote, and a concurrent
-				// contract draft can observe the half-written state.
-				await getFirestoreClient().runTransaction(async (transaction) => {
-					const requestDoc = await transaction.get(
-						requestRef.getDocumentRef(existingQuote.requestId)
-					);
-					const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
-					if (!requestDoc.exists) {
-						conflict = { status: 404, message: 'Linked request not found' };
-						return;
-					}
-					if (!quoteDoc.exists) {
-						conflict = { status: 409, message: 'This quote no longer exists.' };
-						return;
-					}
+				type AcceptanceOutcome =
+					| { kind: 'accepted' }
+					| { kind: 'conflict'; status: number; message: string };
 
-					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
-					const currentQuote = quoteDoc.data() as Quote;
-
-					if (isAcceptRetry) {
-						if (currentRequest.status !== 'contracted' || currentQuote.status !== 'accepted') {
-							conflict = {
-								status: 409,
-								message: 'This request has moved on from that acceptance. Refresh the quote list.'
-							};
-							return;
+				// The winning quote, the request transition, and the rejection of
+				// every other live or previously accepted sibling commit together.
+				// Returning the outcome from the callback also means a retried
+				// Firestore attempt cannot leave a stale conflict flag behind.
+				const outcome = await getFirestoreClient().runTransaction(
+					async (transaction): Promise<AcceptanceOutcome> => {
+						const requestDoc = await transaction.get(
+							requestRef.getDocumentRef(existingQuote.requestId)
+						);
+						const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+						if (!requestDoc.exists) {
+							return { kind: 'conflict', status: 404, message: 'Linked request not found' };
 						}
-						accepted = true;
-						return;
-					}
+						if (!quoteDoc.exists) {
+							return {
+								kind: 'conflict',
+								status: 409,
+								message: 'This quote no longer exists.'
+							};
+						}
 
-					if (!isQuotingStatus(existingQuote.requestType, currentRequest.status)) {
-						conflict = {
-							status: 409,
-							message: 'Another quote was accepted for this request. Refresh the quote list.'
-						};
-						return;
-					}
-					if (!['submitted', 'under_review'].includes(currentQuote.status)) {
-						conflict = { status: 400, message: 'Only submitted quotes can be accepted.' };
-						return;
-					}
+						const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+						const currentQuote = quoteDoc.data() as Quote;
 
-					const contractsSnapshot = await transaction.get(contractsDB.getCollectionRef());
-					const activeContract = contractsSnapshot.docs
-						.map((doc) => doc.data() as Contract)
-						.find((contract: Contract) => {
-							const linkedRequestId =
+						if (isAcceptRetry) {
+							if (
+								currentRequest.status !== 'contracted' ||
+								currentQuote.status !== 'accepted'
+							) {
+								return {
+									kind: 'conflict',
+									status: 409,
+									message:
+										'This request has moved on from that acceptance. Refresh the quote list.'
+								};
+							}
+						} else {
+							if (!isQuotingStatus(existingQuote.requestType, currentRequest.status)) {
+								return {
+									kind: 'conflict',
+									status: 409,
+									message:
+										'Another quote was accepted for this request. Refresh the quote list.'
+								};
+							}
+							if (!['submitted', 'under_review'].includes(currentQuote.status)) {
+								return {
+									kind: 'conflict',
+									status: 400,
+									message: 'Only submitted quotes can be accepted.'
+								};
+							}
+
+							const contractsSnapshot = await transaction.get(
 								existingQuote.requestType === 'work'
-									? contract.workRequestId
-									: contract.materialRequestId;
-							return (
-								linkedRequestId === existingQuote.requestId &&
-								!['cancelled', 'terminated'].includes(contract.status)
+									? contractsDB
+											.getCollectionRef()
+											.where('workRequestId', '==', existingQuote.requestId)
+									: contractsDB
+											.getCollectionRef()
+											.where('materialRequestId', '==', existingQuote.requestId)
 							);
-						});
-					if (activeContract && activeContract.expertSupplierId !== currentQuote.expertSupplierId) {
-						conflict = {
-							status: 400,
-							message:
-								'An active contract already exists with a different provider. Resolve it before accepting this quote.'
-						};
-						return;
+							const activeContract = contractsSnapshot.docs
+								.map((doc) => doc.data() as Contract)
+								.find(
+									(contract: Contract) =>
+										!['cancelled', 'terminated'].includes(contract.status)
+								);
+							if (
+								activeContract &&
+								activeContract.expertSupplierId !== currentQuote.expertSupplierId
+							) {
+								return {
+									kind: 'conflict',
+									status: 400,
+									message:
+										'An active contract already exists with a different provider. Resolve it before accepting this quote.'
+								};
+							}
+
+							transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
+								status: 'contracted',
+								updatedAt: now
+							});
+							transaction.update(quotesDB.getDocumentRef(quoteId), {
+								status: 'accepted',
+								updatedAt: now
+							});
+						}
+
+						// A reopened request may still hold an old accepted quote.
+						// Reject that quote with the live siblings so exactly one
+						// current award remains.
+						const quoteSnapshot = await transaction.get(
+							quotesDB.getCollectionRef().where('requestId', '==', existingQuote.requestId)
+						);
+						for (const doc of quoteSnapshot.docs) {
+							const sibling = doc.data() as Quote;
+							if (
+								sibling.id !== quoteId &&
+								sibling.requestId === existingQuote.requestId &&
+								sibling.requestType === existingQuote.requestType &&
+								['submitted', 'under_review', 'accepted'].includes(sibling.status)
+							) {
+								transaction.update(doc.ref, { status: 'rejected', updatedAt: now });
+							}
+						}
+
+						return { kind: 'accepted' };
 					}
-
-					transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
-						status: 'contracted',
-						updatedAt: now
-					});
-					transaction.update(quotesDB.getDocumentRef(quoteId), {
-						status: 'accepted',
-						updatedAt: now
-					});
-					accepted = true;
-				});
-
-				const acceptanceConflict = conflict as { status: number; message: string } | null;
-				if (acceptanceConflict) {
-					return res
-						.status(acceptanceConflict.status)
-						.json({ message: acceptanceConflict.message });
-				}
-				if (!accepted) {
-					return res.status(409).json({
-						message: 'Quote acceptance could not be completed. Refresh the quote list.'
-					});
-				}
-
-				// Reject only live siblings. Revised and other terminal quotes
-				// keep their historical status.
-				const allQuotes = await quotesDB.getAll();
-				const otherQuotes = allQuotes.filter(
-					(quote) =>
-						quote.requestId === existingQuote.requestId &&
-						quote.requestType === existingQuote.requestType &&
-						quote.id !== quoteId &&
-						['submitted', 'under_review'].includes(quote.status)
 				);
-				for (const quote of otherQuotes) {
-					await quotesDB.update(quote.id, {
-						status: 'rejected',
-						updatedAt: new Date().toISOString()
-					});
+
+				if (outcome.kind === 'conflict') {
+					return res.status(outcome.status).json({ message: outcome.message });
 				}
 			} else {
 				await quotesDB.update(quoteId, {
@@ -954,10 +995,12 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
+			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
+					uploadedFilePaths.push(filePath);
 					files.push({
 						fileName: file.originalname,
 						filePath: filePath,
@@ -1026,44 +1069,43 @@ router.post(
 			// accepted quote or leave a half-linked child.
 			const requestRef =
 				existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			let revisionConflict = false;
-			await getFirestoreClient().runTransaction(async (transaction) => {
-				const requestDoc = await transaction.get(
-					requestRef.getDocumentRef(existingQuote.requestId)
-				);
-				const parentDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
-				if (!requestDoc.exists || !parentDoc.exists) {
-					revisionConflict = true;
-					return;
+			const revisionOutcome = await getFirestoreClient().runTransaction(
+				async (transaction): Promise<'created' | 'conflict'> => {
+					const requestDoc = await transaction.get(
+						requestRef.getDocumentRef(existingQuote.requestId)
+					);
+					const parentDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+					if (!requestDoc.exists || !parentDoc.exists) return 'conflict';
+
+					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+					const currentParent = parentDoc.data() as Quote;
+					if (
+						!isQuotingStatus(existingQuote.requestType, currentRequest.status) ||
+						!['submitted', 'under_review', 'rejected'].includes(currentParent.status)
+					) {
+						return 'conflict';
+					}
+
+					transaction.create(quotesDB.getDocumentRef(newQuoteId), revisionQuote);
+					transaction.update(quotesDB.getDocumentRef(quoteId), {
+						status: 'revised',
+						updatedAt: new Date().toISOString()
+					});
+					transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
+						quotes: FieldValue.arrayUnion(newQuoteId),
+						updatedAt: new Date().toISOString()
+					});
+					return 'created';
 				}
+			);
 
-				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
-				const currentParent = parentDoc.data() as Quote;
-				if (
-					!isQuotingStatus(existingQuote.requestType, currentRequest.status) ||
-					!['submitted', 'under_review', 'rejected'].includes(currentParent.status)
-				) {
-					revisionConflict = true;
-					return;
-				}
 
-				transaction.create(quotesDB.getDocumentRef(newQuoteId), revisionQuote);
-				transaction.update(quotesDB.getDocumentRef(quoteId), {
-					status: 'revised',
-					updatedAt: new Date().toISOString()
-				});
-				transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
-					quotes: FieldValue.arrayUnion(newQuoteId),
-					updatedAt: new Date().toISOString()
-				});
-			});
-
-			if (revisionConflict) {
+			if (revisionOutcome === 'conflict') {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
 				return res
 					.status(409)
 					.json({ message: 'This quote or request changed before the revision was saved.' });
 			}
-
 			res.status(201).json({
 				message: 'Quote revision created successfully',
 				quote: revisionQuote
@@ -1198,10 +1240,12 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
+			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
+					uploadedFilePaths.push(filePath);
 					files.push({
 						fileName: file.originalname,
 						filePath: filePath,
@@ -1239,29 +1283,31 @@ router.post(
 
 			// Publish the quote and its request link in one transaction.
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			let published = false;
-			await getFirestoreClient().runTransaction(async (transaction) => {
-				const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
-				if (!requestDoc.exists) return;
-				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
-				if (!isQuotingStatus(requestType, currentRequest.status)) return;
+			const publishOutcome = await getFirestoreClient().runTransaction(
+				async (transaction): Promise<'published' | 'conflict'> => {
+					const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
+					if (!requestDoc.exists) return 'conflict';
+					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+					if (!isQuotingStatus(requestType, currentRequest.status)) return 'conflict';
 
-				transaction.create(quotesDB.getDocumentRef(quoteId), quote);
-				const nextStatus =
-					currentRequest.status === 'open'
-						? requestType === 'work'
-							? 'awaiting_quotes'
-							: 'quoting'
-						: currentRequest.status;
-				transaction.update(requestRef.getDocumentRef(requestId), {
-					quotes: FieldValue.arrayUnion(quoteId),
-					status: nextStatus,
-					updatedAt: new Date().toISOString()
-				});
-				published = true;
-			});
+					transaction.create(quotesDB.getDocumentRef(quoteId), quote);
+					const nextStatus =
+						currentRequest.status === 'open'
+							? requestType === 'work'
+								? 'awaiting_quotes'
+								: 'quoting'
+							: currentRequest.status;
+					transaction.update(requestRef.getDocumentRef(requestId), {
+						quotes: FieldValue.arrayUnion(quoteId),
+						status: nextStatus,
+						updatedAt: new Date().toISOString()
+					});
+					return 'published';
+				}
+			);
 
-			if (!published) {
+			if (publishOutcome === 'conflict') {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
 				return res
 					.status(409)
 					.json({ message: 'This request is no longer accepting new quotes.' });

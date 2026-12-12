@@ -163,8 +163,11 @@ router.post(
             console.error('Error adding contract comment:', error);
             const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
 
-            // Handle multer errors
-            if (errorMessage.includes('File type not allowed')) {
+            // Handle multer and content-validation errors
+            if (
+                error instanceof FileValidationError ||
+                errorMessage.includes('File type not allowed')
+            ) {
                 return res.status(400).json({ message: errorMessage });
             }
             if (errorMessage.includes('File too large')) {

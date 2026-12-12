@@ -30,25 +30,56 @@
 	} = $props();
 
 	let mainElement: HTMLElement | undefined;
-	const scrollPositions = new Map<string, number>();
-	const keyFor = (url: URL) => `${url.pathname}${url.search}`;
+	const SCROLL_PREFIX = 'gefifi:main-scroll:';
 
-	// SvelteKit restores window scroll, but this shell scrolls <main>.
+	function historyKey(): string {
+		const state = (history.state ?? {}) as Record<string, unknown>;
+		let key = typeof state.__gefifiScrollKey === 'string' ? state.__gefifiScrollKey : '';
+		if (!key) {
+			key = crypto.randomUUID();
+			history.replaceState({ ...state, __gefifiScrollKey: key }, '');
+		}
+		return key;
+	}
+
+	function saveScroll(key: string, top: number): void {
+		try {
+			sessionStorage.setItem(`${SCROLL_PREFIX}${key}`, String(top));
+		} catch {
+			// Storage can be unavailable.
+		}
+	}
+
+	function readScroll(key: string): number {
+		try {
+			const value = Number(sessionStorage.getItem(`${SCROLL_PREFIX}${key}`));
+			return Number.isFinite(value) && value >= 0 ? value : 0;
+		} catch {
+			return 0;
+		}
+	}
+
+	// SvelteKit restores window scroll, but this shell scrolls <main>. Store
+	// positions per history entry so two visits to the same URL stay distinct.
 	beforeNavigate(({ from }) => {
 		if (!from || !mainElement) return;
-		scrollPositions.set(keyFor(from.url), mainElement.scrollTop);
+		saveScroll(historyKey(), mainElement.scrollTop);
 	});
 
-	afterNavigate(({ to, type }) => {
+	afterNavigate(({ from, to, type }) => {
 		if (!mainElement || !to) return;
-		if (type !== 'popstate') {
-			mainElement.scrollTop = 0;
+		const key = historyKey();
+		if (type === 'popstate') {
+			const saved = readScroll(key);
+			requestAnimationFrame(() => {
+				mainElement?.scrollTo({ top: saved });
+			});
 			return;
 		}
-		const saved = scrollPositions.get(keyFor(to.url)) ?? 0;
-		requestAnimationFrame(() => {
-			mainElement?.scrollTo({ top: saved });
-		});
+		// In-page updates (tabs, sections with noScroll) keep their position.
+		if (from && from.url.pathname === to.url.pathname) return;
+		mainElement.scrollTop = 0;
+		saveScroll(key, 0);
 	});
 </script>
 

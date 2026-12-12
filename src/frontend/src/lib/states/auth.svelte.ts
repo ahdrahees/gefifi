@@ -242,6 +242,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
 
 // New: Firebase Sign-In Logic
 async function signInToFirebase(_sessionToken: string) {
+	const generation = authGeneration;
 	try {
 		console.log('[Firebase] Requesting custom token from backend...');
 		const tokenRequestStart = now();
@@ -256,9 +257,20 @@ async function signInToFirebase(_sessionToken: string) {
 		const firebaseToken = response.firebaseToken;
 
 		if (firebaseToken) {
+			// A logout may have advanced the generation while the token request
+			// was in flight. Never re-establish Firebase after that.
+			if (generation !== authGeneration) return;
 			console.log('[Firebase] Signing in with custom token...');
 			const signInStart = now();
 			const userCredential = await signInWithCustomToken(auth, firebaseToken);
+			if (generation !== authGeneration) {
+				// Only clear Firebase if this stale attempt is still the current
+				// identity; a newer login may already have replaced it.
+				if (auth.currentUser?.uid === userCredential.user.uid) {
+					await signOut(auth);
+				}
+				return;
+			}
 			logTiming('signInWithCustomToken', signInStart);
 			console.log('[Firebase] Silent sign-in successful. User is authenticated.', {
 				uid: userCredential.user.uid,

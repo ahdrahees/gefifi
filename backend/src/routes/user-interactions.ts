@@ -158,12 +158,12 @@ router.post(
 			// otherwise every visit would post another identical greeting. An
 			// existing but empty chat means a previous message write failed, so
 			// allow the retry to deliver it.
-			const existingMessages = existingChat
-				? await chatsDB.getAllFromSubcollection<Message>(existingChat.id, 'messages')
-				: [];
+			const existingChatIsEmpty = existingChat
+				? !(await chatsDB.hasAnyInSubcollection(existingChat.id, 'messages'))
+				: true;
 			const shouldSendMessage =
 				hadExistingChat === false ||
-				existingMessages.length === 0 ||
+				existingChatIsEmpty ||
 				(typeof customMessageFromBody === 'string' && customMessageFromBody.trim() !== '');
 
 			if (existingChat && sender && targetUser && shouldSendMessage) {

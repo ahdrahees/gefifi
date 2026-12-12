@@ -250,7 +250,7 @@
 			.split(',')
 			.map((part) => part.trim())
 			.filter(Boolean);
-		return parts.length > 1 ? parts[parts.length - 1] : trimmed;
+		return parts.length > 1 ? parts[parts.length - 1] : 'Location shared after interest';
 	}
 
 	function requestStatusVariant(status: string): BadgeVariant {

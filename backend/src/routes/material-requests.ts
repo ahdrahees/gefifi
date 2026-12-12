@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { agentApprovalsDB } from '../data';
+import { agentApprovalsDB, quotesDB } from '../data';
 import { MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
@@ -17,9 +17,9 @@ const router = Router();
  */
 function hasPositiveQuantity(value: unknown): boolean {
 	if (typeof value !== 'string' && typeof value !== 'number') return false;
-	const text = String(value).trim();
+	const text = String(value).trim().replace(',', '.');
 	if (!text) return false;
-	const match = text.match(/^(\d+(?:\.\d+)?)/);
+	const match = text.match(/^(\d*\.?\d+)/);
 	if (!match) return false;
 	const amount = Number(match[1]);
 	return Number.isFinite(amount) && amount > 0;
@@ -416,6 +416,26 @@ router.put(
 				return res
 					.status(403)
 					.json({ message: 'You do not have permission to update this material request.' });
+			}
+
+			if (!isCustomer) {
+				const supplierStatuses = ['contracted', 'completed', 'cancelled'];
+				if (!supplierStatuses.includes(status)) {
+					return res
+						.status(403)
+						.json({ message: 'Suppliers can only accept, complete, or cancel a contracted order.' });
+				}
+				const acceptedQuote = (await quotesDB.getAll()).find(
+					(quote) =>
+						quote.requestId === materialRequestId &&
+						quote.requestType === 'material' &&
+						quote.status === 'accepted'
+				);
+				if (!acceptedQuote || acceptedQuote.expertSupplierId !== user.id) {
+					return res
+						.status(403)
+						.json({ message: 'Only the selected supplier can update this request.' });
+				}
 			}
 
 			// Validate status transitions based on user role

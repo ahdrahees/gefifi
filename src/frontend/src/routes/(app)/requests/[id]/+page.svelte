@@ -226,7 +226,7 @@
 	let acceptQuoteId = $state<string | null>(null);
 	let isAccepting = $state(false);
 	let acceptError = $state('');
-	let isExpressingInterest = $state(false);
+	let expressingInterestId = $state<string | null>(null);
 	let statusAction = $state<StatusAction | null>(null);
 	let statusDialogOpen = $state(false);
 	let statusUpdating = $state(false);
@@ -295,7 +295,8 @@
 				}
 			}
 
-			if (userType === 'expert') {
+			const selectedProviderId = quotes.find((quote) => quote.status === 'accepted')?.expertSupplierId;
+			if (userType === 'expert' && selectedProviderId === authState.user?.id) {
 				if (status === 'contracted') {
 					add({
 						value: 'in_progress',
@@ -336,7 +337,8 @@
 				}
 			}
 
-			if (userType === 'supplier') {
+			const selectedProviderId = quotes.find((quote) => quote.status === 'accepted')?.expertSupplierId;
+			if (userType === 'supplier' && selectedProviderId === authState.user?.id) {
 				if (status === 'ordered') {
 					add({
 						value: 'contracted',
@@ -473,7 +475,7 @@
 			.split(',')
 			.map((part) => part.trim())
 			.filter(Boolean);
-		return parts.length > 1 ? parts[parts.length - 1] : trimmed;
+		return parts.length > 1 ? parts[parts.length - 1] : 'Location shared after interest';
 	}
 
 	const locationLabel = $derived.by(() => {
@@ -1462,7 +1464,7 @@
 
 	async function expressInterest(): Promise<void> {
 		const userId = authState.user?.id;
-		if (!request || !requestType || !userId || isExpressingInterest) return;
+		if (!request || !requestType || !userId || expressingInterestId === request.id) return;
 		if (!matchesProviderRole || !requestAcceptsNewQuotes || providerIsInvited) return;
 
 		const origin = {
@@ -1471,7 +1473,7 @@
 			customerId: request.customerId,
 			sequence: requestSequence
 		};
-		isExpressingInterest = true;
+		expressingInterestId = origin.requestId;
 		try {
 			const result = await apiClient.sendInterest({
 				targetUserId: origin.customerId,
@@ -1521,7 +1523,7 @@
 						: 'Please try again in a moment.'
 			});
 		} finally {
-			isExpressingInterest = false;
+			if (expressingInterestId === origin.requestId) expressingInterestId = null;
 		}
 	}
 
@@ -1535,15 +1537,30 @@
 	async function confirmStatusAction(): Promise<void> {
 		if (!statusAction || !request || !requestType || statusUpdating) return;
 
-		const nextStatus = statusAction.value;
+		const origin = {
+			id: request.id,
+			type: requestType,
+			sequence: requestSequence,
+			title,
+			action: statusAction
+		};
+		const nextStatus = origin.action.value;
 		statusUpdating = true;
 		statusError = '';
 
 		try {
-			if (requestType === 'work') {
-				await apiClient.updateWorkRequestStatus(request.id, nextStatus);
+			if (origin.type === 'work') {
+				await apiClient.updateWorkRequestStatus(origin.id, nextStatus);
 			} else {
-				await apiClient.updateMaterialRequestStatus(request.id, nextStatus);
+				await apiClient.updateMaterialRequestStatus(origin.id, nextStatus);
+			}
+
+			if (
+				requestSequence !== origin.sequence ||
+				id !== origin.id ||
+				requestType !== origin.type
+			) {
+				return;
 			}
 
 			request = {
@@ -1554,13 +1571,11 @@
 
 			statusDialogOpen = false;
 			toast.success('Request updated', {
-				description: `${statusAction.label} · ${title}`
+				description: `${origin.action.label} · ${origin.title}`
 			});
 			statusAction = null;
 
-			if (id) {
-				void loadContract(id, requestType, requestSequence);
-			}
+			void loadContract(origin.id, origin.type, origin.sequence);
 		} catch (error: unknown) {
 			statusError = errorText(error, 'Could not update this request.');
 		} finally {
@@ -1855,7 +1870,7 @@
 							variant="outline"
 							class="btn-secondary"
 							onclick={expressInterest}
-							loading={isExpressingInterest}
+							loading={Boolean(request && expressingInterestId === request.id)}
 							loadingText="Sending…"
 						>
 							<PaperPlaneTiltIcon aria-hidden="true" />

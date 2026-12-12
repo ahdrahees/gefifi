@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { agentApprovalsDB } from '../data';
+import { agentApprovalsDB, quotesDB } from '../data';
 import { WorkRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
@@ -388,6 +388,26 @@ router.put(
 				return res
 					.status(403)
 					.json({ message: 'You do not have permission to update this work request.' });
+			}
+
+			if (!isCustomer) {
+				const providerStatuses = ['in_progress', 'completed', 'disputed'];
+				if (!providerStatuses.includes(status)) {
+					return res
+						.status(403)
+						.json({ message: 'Experts can only start, complete, or dispute a contracted request.' });
+				}
+				const acceptedQuote = (await quotesDB.getAll()).find(
+					(quote) =>
+						quote.requestId === workRequestId &&
+						quote.requestType === 'work' &&
+						quote.status === 'accepted'
+				);
+				if (!acceptedQuote || acceptedQuote.expertSupplierId !== user.id) {
+					return res
+						.status(403)
+						.json({ message: 'Only the selected expert can update this request.' });
+				}
 			}
 
 			// Validate status transitions based on user role

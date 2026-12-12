@@ -189,7 +189,6 @@
 		dateString([originalContractDate]) < todayString() ? originalContractDate : todayDate;
 	const startDateMin =
 		dateString([originalStartDate]) < todayString() ? originalStartDate : todayDate;
-	const completionMin = $derived(startDate[0] ?? todayDate);
 
 	let newFiles = $state<File[]>([]);
 	let removedAttachmentNames = $state<string[]>([]);
@@ -634,7 +633,6 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={expectedCompletionDate}
-				min={completionMin}
 				name="contract-completion-date"
 				disabled={submitting}
 			>

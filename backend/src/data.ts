@@ -131,6 +131,19 @@ export class FirestoreCollection<T extends Identifiable> {
 		return snapshot.docs.map((doc) => doc.data() as S);
 	}
 
+	/** Checks whether a subcollection has at least one message without loading it all. */
+	public async hasAnyInSubcollection(
+		parentDocId: string,
+		subcollectionName: string
+	): Promise<boolean> {
+		const snapshot = await this.collection
+			.doc(parentDocId)
+			.collection(subcollectionName)
+			.limit(1)
+			.get();
+		return !snapshot.empty;
+	}
+
 	/**
 	 * Finds a document by its unique ID in a subcollection.
 	 * @param parentDocId The ID of the parent document

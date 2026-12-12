@@ -412,6 +412,7 @@
 		Boolean(
 			workForm.title.trim() ||
 				workForm.description.trim() ||
+				workForm.category.trim() !== 'General Construction' ||
 				workForm.location.trim() ||
 				workForm.expectedCost.trim() ||
 				workForm.timeline.trim() ||
@@ -425,10 +426,13 @@
 			materialForm.title.trim() ||
 				materialForm.description.trim() ||
 				materialForm.deliveryLocation.trim() ||
+				materialForm.linkedWorkRequestId.trim() ||
 				materialForm.deliveryDate.length > 0 ||
 				materialForm.expirationDate.length > 0 ||
 				materialForm.attachments.length > 0 ||
-				materialForm.items.some((item) => item.itemName.trim() || item.quantity.trim())
+				materialForm.items.some(
+					(item) => item.itemName.trim() || item.quantity.trim() || item.notes.trim()
+				)
 		)
 	);
 	const hasUnsavedChanges = $derived(

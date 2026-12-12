@@ -386,75 +386,89 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 		// The active-contract check and create must share one datastore
 		// transaction. An in-process lock is not enough when Cloud Run scales
 		// to more than one instance.
-		let createdContract: Contract | null = null;
-		let approvalRetry: Contract | null = null;
-		let activeConflict: Contract | null = null;
-		let providerMismatch = false;
 		const requestCollection = requestType === 'work' ? workRequestsDB : materialRequestsDB;
 
-		await getFirestoreClient().runTransaction(async (transaction) => {
-			const snapshot = await transaction.get(contractsDB.getCollectionRef());
-			const allContracts = snapshot.docs.map((doc) => doc.data() as Contract);
+		type ContractOutcome =
+			| { kind: 'approval'; contract: Contract }
+			| { kind: 'mismatch' }
+			| { kind: 'conflict'; contract: Contract }
+			| { kind: 'created'; contract: Contract };
 
-			if (approvalId) {
-				approvalRetry = allContracts.find((contract) => contract.approvalId === approvalId) ?? null;
-				if (approvalRetry) return;
-			}
-
-			// If acceptance committed first, only the accepted provider may
-			// create the draft. Reading the request in this transaction makes
-			// the contract and quote-acceptance paths serialize on it.
-			const requestDoc = await transaction.get(requestCollection.getDocumentRef(requestId));
-			const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest | undefined;
-			if (currentRequest?.status === 'contracted') {
-				const quoteSnapshot = await transaction.get(quotesDB.getCollectionRef());
-				const acceptedQuote = quoteSnapshot.docs
-					.map((doc) => doc.data() as Quote)
-					.find(
-						(quote) =>
-							quote.requestId === requestId &&
-							quote.requestType === requestType &&
-							quote.status === 'accepted'
+		const outcome = await getFirestoreClient().runTransaction(
+			async (transaction): Promise<ContractOutcome> => {
+				const contractsRef = contractsDB.getCollectionRef();
+				if (approvalId) {
+					const approvalSnapshot = await transaction.get(
+						contractsRef.where('approvalId', '==', approvalId)
 					);
-				if (!acceptedQuote || acceptedQuote.expertSupplierId !== expertSupplierId) {
-					providerMismatch = true;
-					return;
+					const existingByApproval = approvalSnapshot.docs
+						.map((doc) => doc.data() as Contract)
+						.find((contract) => contract.approvalId === approvalId);
+					if (existingByApproval) {
+						return { kind: 'approval', contract: existingByApproval };
+					}
 				}
-			}
 
-			activeConflict =
-				allContracts.find((contract) => {
+				const requestContractsSnapshot = await transaction.get(
+					requestType === 'work'
+						? contractsRef.where('workRequestId', '==', requestId)
+						: contractsRef.where('materialRequestId', '==', requestId)
+				);
+				const allContracts = requestContractsSnapshot.docs.map(
+					(doc) => doc.data() as Contract
+				);
+
+				// If acceptance committed first, only the accepted provider may
+				// create the draft. A request that reached contracted without an
+				// accepted quote keeps the legacy behavior.
+				const requestDoc = await transaction.get(requestCollection.getDocumentRef(requestId));
+				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest | undefined;
+				if (currentRequest?.status === 'contracted') {
+					const quoteSnapshot = await transaction.get(quotesDB.getCollectionRef());
+					const acceptedQuote = quoteSnapshot.docs
+						.map((doc) => doc.data() as Quote)
+						.find(
+							(quote) =>
+								quote.requestId === requestId &&
+								quote.requestType === requestType &&
+								quote.status === 'accepted'
+						);
+					if (acceptedQuote && acceptedQuote.expertSupplierId !== expertSupplierId) {
+						return { kind: 'mismatch' };
+					}
+				}
+
+				const activeContract = allContracts.find((contract) => {
 					const isForSameRequest =
 						(requestType === 'work' && contract.workRequestId === requestId) ||
 						(requestType === 'material' && contract.materialRequestId === requestId);
 					const isActive = !['cancelled', 'terminated'].includes(contract.status);
 					return isForSameRequest && isActive;
-				}) ?? null;
-			if (activeConflict) return;
+				});
+				if (activeContract) {
+					return { kind: 'conflict', contract: activeContract };
+				}
 
-			transaction.create(contractsDB.getDocumentRef(contractId), newContract as Contract);
-			createdContract = newContract as Contract;
-		});
+				transaction.create(contractsDB.getDocumentRef(contractId), newContract as Contract);
+				return { kind: 'created', contract: newContract as Contract };
+			}
+		);
 
-		if (approvalRetry) {
-			return res.status(200).json(approvalRetry);
+		if (outcome.kind === 'approval') {
+			return res.status(200).json(outcome.contract);
 		}
-		if (providerMismatch) {
+		if (outcome.kind === 'mismatch') {
 			return res.status(403).json({
 				message:
 					'This request was contracted with a different provider. The accepted quote provider must create the contract.'
 			});
 		}
-		const conflictContract = activeConflict as Contract | null;
-		if (conflictContract) {
+		if (outcome.kind === 'conflict') {
 			return res.status(409).json({
-				message: `An active contract already exists for this ${requestType} request. Contract ID: ${conflictContract.id}`
+				message: `An active contract already exists for this ${requestType} request. Contract ID: ${outcome.contract.id}`
 			});
 		}
-		if (!createdContract) {
-			throw new Error('Contract transaction completed without creating a draft.');
-		}
-		const draftContract = createdContract as Contract;
+		const draftContract = outcome.contract;
 
 		console.log('[POST /api/contracts] Successfully created contract in DB, ID:', draftContract.id);
 
@@ -476,7 +490,7 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 		// A draft contract does not make the request contracted. The request is
 		// only marked contracted after both parties sign (contracts-signing.ts).
 
-		res.status(201).json(createdContract);
+		res.status(201).json(draftContract);
 	} catch (error: unknown) {
 		console.error('Error in POST /api/contracts route:', error); // More specific error origin
 		const errorMessage =

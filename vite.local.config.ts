@@ -56,8 +56,9 @@ function devConfig(): { secret: string; projectId: string; emulatorHost: string 
 		const read = (key: string) => {
 			const match = env.match(new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, 'm'));
 			let value = match?.[1]?.trim() ?? '';
-			if (/^["']/.test(value) && value.endsWith(value[0])) {
-				value = value.slice(1, -1);
+			const quoted = value.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
+			if (quoted) {
+				value = quoted[2];
 			} else {
 				value = value.replace(/\s+#.*$/, '').trim();
 			}

@@ -162,6 +162,10 @@ How it stays out of production:
 - Minting reads `JWT_SECRET` from `backend/.env` and the users from the local
   Firestore emulator; it refuses anything that is not a seeded user (`local-*`
   id + `@example.test` email).
+- The dev-test minter and the local backend must use the same `JWT_SECRET`.
+  Either keep the value in `backend/.env` identical to the one in the backend
+  command above, or start the backend without overriding `JWT_SECRET` so both
+  read the same file value.
 
 Manual fallback — read `.tmp/local-tokens.json` and set the token for the role
 you want:

@@ -2002,8 +2002,13 @@ for (const spec of chatSpecs) {
 	const messages = spec.messages.map((message, index) => {
 		const quote = message.quote;
 		const quoteDoc = quote ? extraQuotes.find((candidate) => candidate.id === quote.id) : undefined;
+		const messageId = `msg-${spec.id}-${index + 1}`;
+		if (quoteDoc) {
+			quoteDoc.chatId = spec.id;
+			quoteDoc.messageId = messageId;
+		}
 		return clean({
-			id: `msg-${spec.id}-${index + 1}`,
+			id: messageId,
 			senderId: message.sender,
 			content: message.content,
 			timestamp: iso(-spec.daysAgo, message.hours ?? index * 2),

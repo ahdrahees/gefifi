@@ -95,8 +95,10 @@
 		}
 	}
 
-	const googleOAuthNonce = browser ? createGoogleOAuthNonce() : '';
-	if (browser) storeGoogleOAuthNonce(googleOAuthNonce);
+	let googleOAuthNonce = $state(browser ? createGoogleOAuthNonce() : '');
+	$effect(() => {
+		if (browser) storeGoogleOAuthNonce(googleOAuthNonce);
+	});
 
 	const googleStartHref = $derived(
 		browser && googleOAuthNonce
@@ -237,6 +239,12 @@
 	});
 
 	onMount(() => {
+		const onPageShow = (event: PageTransitionEvent) => {
+			if (!event.persisted) return;
+			googleOAuthNonce = createGoogleOAuthNonce();
+		};
+		window.addEventListener('pageshow', onPageShow);
+
 		if (showDevTestLogin) {
 			void import('$lib/dev/devTestLogin')
 				.then(({ fetchDevTestUsers }) => fetchDevTestUsers())
@@ -261,6 +269,7 @@
 		}
 
 		return () => {
+			window.removeEventListener('pageshow', onPageShow);
 			if (timerInterval) {
 				clearInterval(timerInterval);
 			}

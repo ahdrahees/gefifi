@@ -125,7 +125,8 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (hasBytes(buffer, 0, [0x50, 0x4b, 0x03, 0x04])) return 'zip';
 	if (hasBytes(buffer, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return 'ole';
 	if (ascii(buffer, 4) === 'AC10') return 'dwg';
-	if (/^\uFEFF?\s*0\r?\nSECTION\b/i.test(ascii(buffer, 64))) return 'dxf';
+	if (buffer.subarray(0, 22).toString('latin1') === 'AutoCAD Binary DXF\r\n\x1A\0') return 'dxf';
+	if (/^\uFEFF?\s*0\s*\r?\n\s*SECTION\b/i.test(ascii(buffer, 64))) return 'dxf';
 	const text = ascii(buffer, 2048).toLowerCase();
 	if (text.includes('<svg')) return 'svg';
 	if (hasBytes(buffer, 0, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm';
@@ -133,6 +134,7 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (
 		ascii(buffer, 3) === 'ID3' ||
 		hasBytes(buffer, 0, [0xff, 0xfb]) ||
+		hasBytes(buffer, 0, [0xff, 0xfa]) ||
 		hasBytes(buffer, 0, [0xff, 0xf3]) ||
 		hasBytes(buffer, 0, [0xff, 0xf2])
 	) {
@@ -227,6 +229,21 @@ export function assertFileContentType(file: Express.Multer.File): void {
 		throw new FileValidationError(
 			`File content does not match its type (${file.originalname || file.mimetype}).`
 		);
+	}
+}
+
+/** Best-effort removal for files uploaded by an attempt that was not saved. */
+export async function deleteUploadedFile(filePath: string): Promise<void> {
+	if (!filePath) return;
+	try {
+		const url = new URL(filePath);
+		const parts = url.pathname.split('/').filter(Boolean);
+		const bucketName = parts.shift();
+		const objectPath = parts.join('/');
+		if (!bucketName || !objectPath) return;
+		await getStorageClient().bucket(bucketName).file(objectPath).delete({ ignoreNotFound: true });
+	} catch (error) {
+		console.warn('[FileStorage] Could not clean up an unsaved upload:', error);
 	}
 }
 
