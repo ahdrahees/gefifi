@@ -181,6 +181,14 @@
 	let termsAndConditions = $state(starting.termsAndConditions ?? '');
 
 	const todayDate = parseDate(todayString());
+	const originalContractDate = dateValues(starting.contractDate ?? todayString())[0] ?? todayDate;
+	const originalStartDate = dateValues(starting.startDate)[0] ?? todayDate;
+	// Keep historical dates visible in edit mode. New selections must still be
+	// validated in validateAll().
+	const contractDateMin =
+		dateString([originalContractDate]) < todayString() ? originalContractDate : todayDate;
+	const startDateMin =
+		dateString([originalStartDate]) < todayString() ? originalStartDate : todayDate;
 	const completionMin = $derived(startDate[0] ?? todayDate);
 
 	let newFiles = $state<File[]>([]);
@@ -220,7 +228,15 @@
 		if (!agreementSummary.trim()) {
 			errors.agreementSummary = 'Summarize the agreed terms so both parties read the same thing.';
 		}
-		if (!dateString(contractDate)) errors.contractDate = 'Choose the contract date.';
+		const contractDateValue = dateString(contractDate);
+		if (!contractDateValue) {
+			errors.contractDate = 'Choose the contract date.';
+		} else if (
+			contractDateValue < todayString() &&
+			contractDateValue !== dateString([originalContractDate])
+		) {
+			errors.contractDate = 'Choose today or a later date.';
+		}
 
 		const total = parseAmount(totalAmountText);
 		if (total === null) {
@@ -243,6 +259,8 @@
 		const completion = dateString(expectedCompletionDate);
 		if (!start) {
 			errors.startDate = 'Choose the start date.';
+		} else if (start < todayString() && start !== dateString([originalStartDate])) {
+			errors.startDate = 'Choose today or a later date.';
 		}
 		if (!completion) {
 			errors.expectedCompletionDate = 'Choose the expected completion date.';
@@ -496,7 +514,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={contractDate}
-				min={todayDate}
+				min={contractDateMin}
 				name="contract-date"
 				disabled={submitting}
 			>
@@ -590,7 +608,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={startDate}
-				min={todayDate}
+				min={startDateMin}
 				name="contract-start-date"
 				disabled={submitting}
 			>

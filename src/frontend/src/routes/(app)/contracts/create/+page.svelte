@@ -121,14 +121,27 @@
 					const read = (key: string): string =>
 						typeof values[key] === 'string' ? values[key].trim() : '';
 					const paymentTerms = read('paymentTerms');
+					const knownKeys = new Set(['deliveryTime', 'paymentTerms', 'warranty', 'notes']);
+					const humanize = (key: string): string =>
+						key
+							.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+							.replace(/^./, (character) => character.toUpperCase());
 					const lines = [
 						read('deliveryTime') ? `Delivery: ${read('deliveryTime')}` : '',
 						read('warranty') ? `Warranty: ${read('warranty')}` : '',
-						read('notes') ? `Notes: ${read('notes')}` : ''
+						read('notes') ? `Notes: ${read('notes')}` : '',
+						...Object.entries(values)
+							.filter(([key]) => !knownKeys.has(key))
+							.map(([key, value]) =>
+								typeof value === 'string' && value.trim()
+									? `${humanize(key)}: ${value.trim()}`
+									: ''
+							)
 					].filter(Boolean);
 					return {
 						paymentTerms: paymentTerms || undefined,
-						termsAndConditions: lines.length > 0 ? lines.join('\n') : undefined
+						termsAndConditions:
+							lines.length > 0 ? lines.join('\n') : raw
 					};
 				}
 			} catch {
