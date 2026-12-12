@@ -47,6 +47,7 @@ type OAuthState = {
 	purpose: typeof OAUTH_STATE_PURPOSE;
 	role: User['userType'];
 	redirectUri: string;
+	nonce: string;
 };
 
 function signOAuthState(state: Omit<OAuthState, 'purpose'>): string {
@@ -65,10 +66,12 @@ function verifyOAuthState(value: string): OAuthState | null {
 		if (payload.purpose !== OAUTH_STATE_PURPOSE) return null;
 		if (!isUserType(payload.role)) return null;
 		if (typeof payload.redirectUri !== 'string' || !payload.redirectUri) return null;
+		if (typeof payload.nonce !== 'string' || payload.nonce.length < 16) return null;
 		return {
 			purpose: OAUTH_STATE_PURPOSE,
 			role: payload.role,
-			redirectUri: payload.redirectUri
+			redirectUri: payload.redirectUri,
+			nonce: payload.nonce
 		};
 	} catch {
 		return null;
@@ -553,17 +556,21 @@ router.get('/auth/google/start', (req, res) => {
 	try {
 		const role = req.query.role;
 		const redirectUri = typeof req.query.redirect_uri === 'string' ? req.query.redirect_uri : '';
+		const nonce = typeof req.query.nonce === 'string' ? req.query.nonce.trim() : '';
 		if (!isUserType(role)) {
 			return res.status(400).json({ message: 'A valid role is required.' });
 		}
 		if (!redirectUri || !isAllowedOAuthRedirect(redirectUri)) {
 			return res.status(400).json({ message: 'A valid app redirect URI is required.' });
 		}
+		if (nonce.length < 16 || nonce.length > 128) {
+			return res.status(400).json({ message: 'A valid sign-in nonce is required.' });
+		}
 		const clientId = getGoogleOAuthClientId();
 		if (!clientId || !process.env.GOOGLE_CLIENT_SECRET?.trim()) {
 			return res.status(500).json({ message: 'Google OAuth is not configured on the server.' });
 		}
-		const state = signOAuthState({ role, redirectUri });
+		const state = signOAuthState({ role, redirectUri, nonce });
 		const authorizeUrl = new URL(GOOGLE_AUTHORIZE_URL);
 		authorizeUrl.searchParams.set('client_id', clientId);
 		authorizeUrl.searchParams.set('redirect_uri', redirectUri);

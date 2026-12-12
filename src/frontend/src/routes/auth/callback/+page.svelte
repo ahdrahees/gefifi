@@ -11,6 +11,7 @@
 	} from '@moduix/svelte-tailwind/alert';
 	import { ArrowLeftIcon, WarningCircleIcon } from 'phosphor-svelte';
 	import { ApiError } from '$lib/api';
+	import { consumeGoogleOAuthNonce, readOAuthStateNonce } from '$lib/auth/google-oauth';
 	import Logo from '$lib/shell/Logo.svelte';
 	import { googleLogin } from '$lib/states/auth.svelte';
 	import {
@@ -37,6 +38,17 @@
 
 		if (!code || !state) {
 			void goto(resolve('/auth/login'), { replaceState: true });
+			return;
+		}
+
+		// A signed state proves the server issued it, not that this browser
+		// started the flow. Compare the one-time nonce stored before redirect
+		// so a callback URL from another browser cannot sign this tab in.
+		const expectedNonce = consumeGoogleOAuthNonce();
+		const stateNonce = readOAuthStateNonce(state);
+		if (!expectedNonce || !stateNonce || expectedNonce !== stateNonce) {
+			errorMessage =
+				'This sign-in link was opened in a different browser or tab. Start again from the sign-in page.';
 			return;
 		}
 

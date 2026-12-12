@@ -27,6 +27,7 @@
 		WarningCircleIcon,
 		WrenchIcon
 	} from 'phosphor-svelte';
+	import { createGoogleOAuthNonce, storeGoogleOAuthNonce } from '$lib/auth/google-oauth';
 	import { API_BASE_URL } from '$lib/config';
 	import Logo from '$lib/shell/Logo.svelte';
 	import type { DevTestUser } from '$lib/dev/devTestLogin';
@@ -94,11 +95,14 @@
 		}
 	}
 
+	const googleOAuthNonce = browser ? createGoogleOAuthNonce() : '';
+	if (browser) storeGoogleOAuthNonce(googleOAuthNonce);
+
 	const googleStartHref = $derived(
-		browser
-			? `${API_BASE_URL}/api/auth/google/start?role=${selectedRole}&redirect_uri=${encodeURIComponent(
-					`${window.location.origin}/auth/callback`
-				)}`
+		browser && googleOAuthNonce
+			? `${API_BASE_URL}/api/auth/google/start?role=${selectedRole}&nonce=${encodeURIComponent(
+					googleOAuthNonce
+				)}&redirect_uri=${encodeURIComponent(`${window.location.origin}/auth/callback`)}`
 			: '#'
 	);
 

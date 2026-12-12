@@ -48,6 +48,11 @@ export const authState = $state<AuthState>({
 	isLoading: true // Start with loading true on app initialization
 });
 
+// Incremented whenever a newer login/logout starts. Startup restoration checks
+// this before applying a late /auth/me result so it cannot overwrite a newer
+// OAuth or OTP login.
+let authGeneration = 0;
+
 /**
  * Returns the current auth state synchronously.
  * Reads are plain property reads on the `$state` proxy, so the returned object
@@ -86,6 +91,7 @@ export async function updateAuthData(
 	user: AuthUser | null,
 	error: string | null = null
 ) {
+	authGeneration += 1;
 	// Reset agent session state whenever authentication state changes (logout or re-login)
 	resetAgentState();
 
@@ -136,6 +142,7 @@ export async function loadUserFromStorage() {
 		return;
 	}
 
+	const restoreGeneration = ++authGeneration;
 	authState.isLoading = true;
 	authState.error = null;
 	const token = localStorage.getItem('authToken');
@@ -163,10 +170,15 @@ export async function loadUserFromStorage() {
 				authState.user = null;
 
 				const freshUser = await apiClient.getMe();
+				// A newer login may have completed while /me was in flight.
+				if (restoreGeneration !== authGeneration) return;
 				await updateAuthData(token, freshUser); // This updates the state correctly with the fresh user AND signs into Firebase
 			} catch (apiError: unknown) {
+				if (restoreGeneration !== authGeneration) return;
+
 				const rejectedSession =
-					isApiErrorLike(apiError) && (apiError.status === 401 || apiError.status === 403);
+					isApiErrorLike(apiError) &&
+					(apiError.status === 401 || apiError.status === 403 || apiError.status === 404);
 
 				if (rejectedSession) {
 					console.warn(
@@ -203,11 +215,28 @@ export async function loadUserFromStorage() {
 			}
 		} else {
 			// Token expired or invalid
-			void updateAuthData(null, null, 'Session expired. Please log in again.');
+			if (restoreGeneration === authGeneration) {
+				void updateAuthData(null, null, 'Session expired. Please log in again.');
+			}
 		}
 	} else {
 		// No token found
+		if (restoreGeneration !== authGeneration) return;
 		void updateAuthData(null, null);
+	}
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<T>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(message)), ms);
+			})
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
 	}
 }
 
@@ -216,7 +245,13 @@ async function signInToFirebase(_sessionToken: string) {
 	try {
 		console.log('[Firebase] Requesting custom token from backend...');
 		const tokenRequestStart = now();
-		const response = await apiClient.getFirebaseToken(); // API client will use the sessionToken
+		// Firebase realtime is ancillary. A stalled token request must not keep
+		// the auth overlay and every route inert indefinitely.
+		const response = await withTimeout(
+			apiClient.getFirebaseToken(),
+			5_000,
+			'Firebase token request timed out'
+		); // API client will use the sessionToken
 		logTiming('/auth/firebase-token', tokenRequestStart);
 		const firebaseToken = response.firebaseToken;
 

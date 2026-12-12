@@ -60,7 +60,9 @@ export interface JwtPayload {
  * @param user A partial User object containing id, email, phoneNumber, and userType.
  * @returns A JWT string.
  */
-export const generateToken = (user: Pick<User, 'id' | 'email' | 'phoneNumber' | 'userType'>): string => {
+export const generateToken = (
+	user: Pick<User, 'id' | 'email' | 'phoneNumber' | 'userType'>
+): string => {
 	if (!JWT_SECRET) {
 		// This check is crucial. If JWT_SECRET is missing, tokens cannot be signed securely.
 		console.error('Cannot generate token: JWT_SECRET is not configured.');
@@ -122,8 +124,21 @@ export const authenticateToken = (
 			return res.status(403).json({ message: 'Token verification failed.' }); // Forbidden
 		}
 
-		// Token is valid, attach payload to request object
-		req.user = decoded as JwtPayload; // Assuming decoded is indeed JwtPayload structure
+		// OAuth state tokens are signed with the same secret but are not
+		// sessions. Reject them and anything without the session identity
+		// claims before attaching the payload.
+		const payload = decoded as jwt.JwtPayload & Partial<JwtPayload>;
+		const userType = payload.userType;
+		if (
+			payload.purpose !== undefined ||
+			typeof payload.id !== 'string' ||
+			!payload.id ||
+			(userType !== 'customer' && userType !== 'expert' && userType !== 'supplier')
+		) {
+			return res.status(403).json({ message: 'Invalid session token.' });
+		}
+
+		req.user = payload as JwtPayload;
 		next(); // Proceed to the next middleware or route handler
 	});
 };

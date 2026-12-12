@@ -86,7 +86,8 @@ const googleHandler = createGoogleSignInHandler({
 			? {
 					purpose: 'google_oauth',
 					role: 'customer',
-					redirectUri: 'https://app.test/auth/callback'
+					redirectUri: 'https://app.test/auth/callback',
+					nonce: 'test-browser-nonce'
 				}
 			: null,
 	generateToken: (user) => {
@@ -222,9 +223,7 @@ describe('POST /api/auth/google', () => {
 		});
 
 		expect(response.status).toBe(401);
-		expect(response.body.message).toBe(
-			'Google sign-in could not be completed. Please try again.'
-		);
+		expect(response.body.message).toBe('Google sign-in could not be completed. Please try again.');
 		expect(state.users).toHaveLength(0);
 	});
 
