@@ -1,12 +1,13 @@
 import { Router, Request, Response } from 'express';
 import { FieldValue } from '@google-cloud/firestore';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { Quote, WorkRequest, MaterialRequest, User, Message } from '../interfaces';
-import { uploadFile } from '../file-storage';
+import { Quote, WorkRequest, MaterialRequest, User, Message, Contract } from '../interfaces';
+import { FileValidationError, assertFileContentType, uploadFile } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
 import {
+	getFirestoreClient,
 	usersDB,
 	workRequestsDB,
 	materialRequestsDB,
@@ -48,16 +49,30 @@ export function canTransitionQuoteStatus(from: Quote['status'], to: Quote['statu
 /** Returns undefined when absent, null when invalid, or the parsed number. */
 export function parseQuoteAmount(value: unknown): number | undefined | null {
 	if (value === undefined || value === null || value === '') return undefined;
-	const parsed = typeof value === 'number' ? value : Number(value);
+	if (typeof value === 'number') {
+		return Number.isFinite(value) && value >= 0 ? value : null;
+	}
+	if (typeof value !== 'string') return null;
+	const text = value.trim();
+	if (!text) return undefined;
+	const parsed = Number(text);
 	if (!Number.isFinite(parsed) || parsed < 0) return null;
 	return parsed;
 }
 
+const MAX_QUOTE_VALIDITY_DAYS = 3650;
+
 /** Returns undefined when absent, null when invalid, or the parsed integer. */
 export function parseQuoteValidityDays(value: unknown): number | undefined | null {
 	if (value === undefined || value === null || value === '') return undefined;
-	const parsed = typeof value === 'number' ? value : Number(value);
-	if (!Number.isInteger(parsed) || parsed < 1) return null;
+	if (typeof value === 'number') {
+		return Number.isInteger(value) && value >= 1 && value <= MAX_QUOTE_VALIDITY_DAYS ? value : null;
+	}
+	if (typeof value !== 'string') return null;
+	const text = value.trim();
+	if (!text) return undefined;
+	const parsed = Number(text);
+	if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_QUOTE_VALIDITY_DAYS) return null;
 	return parsed;
 }
 
@@ -72,6 +87,65 @@ function isQuotingStatus(requestType: 'work' | 'material', status: string): bool
 		requestType === 'work' ? ['open', 'in_discussion', 'awaiting_quotes'] : ['open', 'quoting'];
 	return statuses.includes(status);
 }
+/**
+ * Status notifications are idempotent per quote and target status. A retry
+ * after the status write succeeded but the chat write failed can deliver the
+ * missing message without duplicating one already saved.
+ */
+async function sendQuoteStatusNotification(
+	quote: Quote,
+	status: Quote['status']
+): Promise<void> {
+	if (!quote.chatId) return;
+	const messageId = `quote-status-${quote.id}-${status}`;
+	const existing = await chatsDB.findByIdInSubcollection<Message>(
+		quote.chatId,
+		'messages',
+		messageId
+	);
+	if (existing) return;
+
+	let content = '';
+	switch (status) {
+		case 'accepted':
+			content = `[System] Quote "${quote.title}" has been accepted. The request is now contracted.`;
+			break;
+		case 'rejected':
+			content = `[System] Quote "${quote.title}" has been rejected.`;
+			break;
+		case 'under_review':
+			content = `[System] Quote "${quote.title}" is now under review.`;
+			break;
+		case 'expired':
+			content = `[System] Quote "${quote.title}" has expired.`;
+			break;
+		case 'revised':
+			content = `[System] Quote "${quote.title}" has been revised.`;
+			break;
+		default:
+			content = `[System] Quote "${quote.title}" status updated to ${status}.`;
+	}
+
+	const timestamp = new Date().toISOString();
+	const message: Message = {
+		id: messageId,
+		senderId: 'system',
+		content,
+		timestamp,
+		messageType: 'text'
+	};
+	await chatsDB.createInSubcollection(quote.chatId, 'messages', message);
+	await chatsDB.update(quote.chatId, {
+		lastMessage: {
+			id: messageId,
+			content,
+			timestamp,
+			senderId: 'system'
+		},
+		updatedAt: timestamp
+	});
+}
+
 
 // Helper function to validate user access to request
 async function validateRequestAccess(
@@ -213,6 +287,7 @@ router.post(
 			// Process uploaded files
 			const files = [];
 			if (req.files && Array.isArray(req.files)) {
+				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
 					files.push({
@@ -249,38 +324,36 @@ router.post(
 			const trimmedTerms = typeof additionalTerms === 'string' ? additionalTerms.trim() : '';
 			if (trimmedTerms) quote.additionalTerms = trimmedTerms;
 
-			// Save quote to database
-			await quotesDB.create(quote);
-
-			// Add quote ID to request's quotes array
+			// Publish the quote and its request link in one transaction. A quote
+			// document must never be readable for acceptance before the request
+			// references it.
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			const currentRequest = await requestRef.findById(requestId);
-			if (currentRequest) {
-				// Append atomically so two simultaneous submissions cannot
-				// overwrite each other's quote ID. The predicate also closes the
-				// gap between canSubmitQuote() and this write.
-				const appended = await requestRef.updateIf(
-					requestId,
-					(current) => isQuotingStatus(requestType, current.status),
-					{
-						quotes: FieldValue.arrayUnion(quoteId) as unknown as string[],
-						updatedAt: new Date().toISOString()
-					}
-				);
-				if (!appended.updated) {
-					await quotesDB.delete(quoteId);
-					return res
-						.status(409)
-						.json({ message: 'This request is no longer accepting new quotes.' });
-				}
+			let published = false;
+			await getFirestoreClient().runTransaction(async (transaction) => {
+				const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
+				if (!requestDoc.exists) return;
+				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+				if (!isQuotingStatus(requestType, currentRequest.status)) return;
 
-				// Move a still-open request into its sourcing state.
-				if (currentRequest.status === 'open') {
-					const nextStatus = requestType === 'work' ? 'awaiting_quotes' : 'quoting';
-					await requestRef.updateIf(requestId, (current) => current.status === 'open', {
-						status: nextStatus as WorkRequest['status'] & MaterialRequest['status']
-					});
-				}
+				transaction.create(quotesDB.getDocumentRef(quoteId), quote);
+				const nextStatus =
+					currentRequest.status === 'open'
+						? requestType === 'work'
+							? 'awaiting_quotes'
+							: 'quoting'
+						: currentRequest.status;
+				transaction.update(requestRef.getDocumentRef(requestId), {
+					quotes: FieldValue.arrayUnion(quoteId),
+					status: nextStatus,
+					updatedAt: new Date().toISOString()
+				});
+				published = true;
+			});
+
+			if (!published) {
+				return res
+					.status(409)
+					.json({ message: 'This request is no longer accepting new quotes.' });
 			}
 
 			// Send system message for non-chat quote submissions
@@ -344,6 +417,9 @@ router.post(
 			});
 		} catch (error) {
 			console.error('Error submitting quote:', error);
+			if (error instanceof FileValidationError) {
+				return res.status(400).json({ message: error.message });
+			}
 			res.status(500).json({ message: 'Failed to submit quote' });
 		}
 	}
@@ -619,6 +695,7 @@ router.put(
 			const isAcceptRetry = nextStatus === 'accepted' && existingQuote.status === 'accepted';
 
 			if (nextStatus === existingQuote.status && !isAcceptRetry) {
+				await sendQuoteStatusNotification(existingQuote, nextStatus);
 				return res.json({
 					message: 'Quote status updated successfully',
 					status: nextStatus
@@ -690,117 +767,126 @@ router.put(
 				return res.status(400).json({ message: 'An accepted quote cannot be rejected.' });
 			}
 
-			let quoteAccepted = false;
+			if (nextStatus === 'accepted') {
+				const now = new Date().toISOString();
+				let conflict: { status: number; message: string } | null = null;
+				let accepted = false;
 
-			try {
-				if (nextStatus === 'accepted') {
-					// Atomically move the request out of its sourcing state. Only
-					// one concurrent acceptance can win this compare-and-set, so
-					// two accepts can no longer reject each other's winner.
-					if (!isAcceptRetry) {
-						const transition = await requestRef.updateIf(
-							existingQuote.requestId,
-							(current) => isQuotingStatus(existingQuote.requestType, current.status),
-							{
-								status: 'contracted',
-								updatedAt: new Date().toISOString()
-							}
-						);
-						if (!transition.updated) {
-							return res.status(409).json({
-								message: 'Another quote was accepted for this request. Refresh the quote list.'
-							});
+				// The winning quote and the request transition must be one
+				// transaction. Otherwise a crash between them can leave a
+				// contracted request with no accepted quote, and a concurrent
+				// contract draft can observe the half-written state.
+				await getFirestoreClient().runTransaction(async (transaction) => {
+					const requestDoc = await transaction.get(
+						requestRef.getDocumentRef(existingQuote.requestId)
+					);
+					const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+					if (!requestDoc.exists) {
+						conflict = { status: 404, message: 'Linked request not found' };
+						return;
+					}
+					if (!quoteDoc.exists) {
+						conflict = { status: 409, message: 'This quote no longer exists.' };
+						return;
+					}
+
+					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+					const currentQuote = quoteDoc.data() as Quote;
+
+					if (isAcceptRetry) {
+						if (currentRequest.status !== 'contracted' || currentQuote.status !== 'accepted') {
+							conflict = {
+								status: 409,
+								message: 'This request has moved on from that acceptance. Refresh the quote list.'
+							};
+							return;
 						}
+						accepted = true;
+						return;
 					}
 
-					await quotesDB.update(quoteId, {
-						status: 'accepted',
-						updatedAt: new Date().toISOString()
-					});
-					quoteAccepted = true;
+					if (!isQuotingStatus(existingQuote.requestType, currentRequest.status)) {
+						conflict = {
+							status: 409,
+							message: 'Another quote was accepted for this request. Refresh the quote list.'
+						};
+						return;
+					}
+					if (!['submitted', 'under_review'].includes(currentQuote.status)) {
+						conflict = { status: 400, message: 'Only submitted quotes can be accepted.' };
+						return;
+					}
 
-					// Reject all other quotes for the same request.
-					const allQuotes = await quotesDB.getAll();
-					const otherQuotes = allQuotes.filter(
-						(quote) =>
-							quote.requestId === existingQuote.requestId &&
-							quote.requestType === existingQuote.requestType &&
-							quote.id !== quoteId
-					);
-					for (const quote of otherQuotes) {
-						await quotesDB.update(quote.id, {
-							status: 'rejected',
-							updatedAt: new Date().toISOString()
+					const contractsSnapshot = await transaction.get(contractsDB.getCollectionRef());
+					const activeContract = contractsSnapshot.docs
+						.map((doc) => doc.data() as Contract)
+						.find((contract: Contract) => {
+							const linkedRequestId =
+								existingQuote.requestType === 'work'
+									? contract.workRequestId
+									: contract.materialRequestId;
+							return (
+								linkedRequestId === existingQuote.requestId &&
+								!['cancelled', 'terminated'].includes(contract.status)
+							);
 						});
+					if (activeContract && activeContract.expertSupplierId !== currentQuote.expertSupplierId) {
+						conflict = {
+							status: 400,
+							message:
+								'An active contract already exists with a different provider. Resolve it before accepting this quote.'
+						};
+						return;
 					}
-				} else {
-					await quotesDB.update(quoteId, {
-						status: nextStatus,
+
+					transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
+						status: 'contracted',
+						updatedAt: now
+					});
+					transaction.update(quotesDB.getDocumentRef(quoteId), {
+						status: 'accepted',
+						updatedAt: now
+					});
+					accepted = true;
+				});
+
+				const acceptanceConflict = conflict as { status: number; message: string } | null;
+				if (acceptanceConflict) {
+					return res
+						.status(acceptanceConflict.status)
+						.json({ message: acceptanceConflict.message });
+				}
+				if (!accepted) {
+					return res.status(409).json({
+						message: 'Quote acceptance could not be completed. Refresh the quote list.'
+					});
+				}
+
+				// Reject only live siblings. Revised and other terminal quotes
+				// keep their historical status.
+				const allQuotes = await quotesDB.getAll();
+				const otherQuotes = allQuotes.filter(
+					(quote) =>
+						quote.requestId === existingQuote.requestId &&
+						quote.requestType === existingQuote.requestType &&
+						quote.id !== quoteId &&
+						['submitted', 'under_review'].includes(quote.status)
+				);
+				for (const quote of otherQuotes) {
+					await quotesDB.update(quote.id, {
+						status: 'rejected',
 						updatedAt: new Date().toISOString()
 					});
 				}
-			} catch (error) {
-				// If the request was moved to contracted but the winning quote
-				// could not be written, restore the sourcing state so the
-				// customer can retry instead of being stuck with a phantom
-				// contracted request.
-				if (nextStatus === 'accepted' && !isAcceptRetry && !quoteAccepted) {
-					await requestRef.updateIf(
-						existingQuote.requestId,
-						(current) => current.status === 'contracted',
-						{ status: request.status as WorkRequest['status'] & MaterialRequest['status'] }
-					);
-				}
-				throw error;
-			}
-
-			// Create system message for status update if there's a chat
-			if (existingQuote.chatId) {
-				const systemMessageId = uuidv4();
-				let systemMessageContent = '';
-
-				switch (status) {
-					case 'accepted':
-						systemMessageContent = `[System] Quote "${existingQuote.title}" has been accepted. The request is now contracted.`;
-						break;
-					case 'rejected':
-						systemMessageContent = `[System] Quote "${existingQuote.title}" has been rejected.`;
-						break;
-					case 'under_review':
-						systemMessageContent = `[System] Quote "${existingQuote.title}" is now under review.`;
-						break;
-					case 'expired':
-						systemMessageContent = `[System] Quote "${existingQuote.title}" has expired.`;
-						break;
-					case 'revised':
-						systemMessageContent = `[System] Quote "${existingQuote.title}" has been revised.`;
-						break;
-					default:
-						systemMessageContent = `[System] Quote "${existingQuote.title}" status updated to ${status}.`;
-				}
-
-				const systemMessage: Message = {
-					id: systemMessageId,
-					senderId: 'system',
-					content: systemMessageContent,
-					timestamp: new Date().toISOString(),
-					messageType: 'text'
-				};
-
-				// Save system message to chat
-				await chatsDB.createInSubcollection(existingQuote.chatId, 'messages', systemMessage);
-
-				// Update chat's last message
-				await chatsDB.update(existingQuote.chatId, {
-					lastMessage: {
-						id: systemMessageId,
-						content: systemMessage.content,
-						timestamp: systemMessage.timestamp,
-						senderId: 'system'
-					},
+			} else {
+				await quotesDB.update(quoteId, {
+					status: nextStatus,
 					updatedAt: new Date().toISOString()
 				});
 			}
+
+			await sendQuoteStatusNotification(existingQuote, nextStatus);
+
 
 			res.json({
 				message: 'Quote status updated successfully',
@@ -869,6 +955,7 @@ router.post(
 			// Process uploaded files
 			const files = [];
 			if (req.files && Array.isArray(req.files)) {
+				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
 					files.push({
@@ -933,38 +1020,48 @@ router.post(
 				revisionQuote.additionalTerms = existingQuote.additionalTerms;
 			}
 
-			// Save new quote revision
-			await quotesDB.create(revisionQuote);
-
-			// Append atomically and only while the request is still sourcing.
-			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			const appended = await requestRef.updateIf(
-				existingQuote.requestId,
-				(current) => isQuotingStatus(existingQuote.requestType, current.status),
-				{
-					quotes: FieldValue.arrayUnion(newQuoteId) as unknown as string[],
-					updatedAt: new Date().toISOString()
+			// Create the child, append its request link, and mark the parent
+			// revised in one transaction. If the parent was accepted meanwhile,
+			// the whole revision is refused; a revision can never overwrite an
+			// accepted quote or leave a half-linked child.
+			const requestRef =
+				existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
+			let revisionConflict = false;
+			await getFirestoreClient().runTransaction(async (transaction) => {
+				const requestDoc = await transaction.get(
+					requestRef.getDocumentRef(existingQuote.requestId)
+				);
+				const parentDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+				if (!requestDoc.exists || !parentDoc.exists) {
+					revisionConflict = true;
+					return;
 				}
-			);
-			if (!appended.updated) {
-				await quotesDB.delete(newQuoteId);
-				return res.status(409).json({ message: 'This request is no longer accepting revisions.' });
-			}
 
-			try {
-				// Update original quote status to revised
-				await quotesDB.update(quoteId, {
+				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+				const currentParent = parentDoc.data() as Quote;
+				if (
+					!isQuotingStatus(existingQuote.requestType, currentRequest.status) ||
+					!['submitted', 'under_review', 'rejected'].includes(currentParent.status)
+				) {
+					revisionConflict = true;
+					return;
+				}
+
+				transaction.create(quotesDB.getDocumentRef(newQuoteId), revisionQuote);
+				transaction.update(quotesDB.getDocumentRef(quoteId), {
 					status: 'revised',
 					updatedAt: new Date().toISOString()
 				});
-			} catch (error) {
-				// Keep the request's quote list consistent if the original could
-				// not be marked revised.
-				await quotesDB.delete(newQuoteId);
-				await requestRef.updateIf(existingQuote.requestId, () => true, {
-					quotes: FieldValue.arrayRemove(newQuoteId) as unknown as string[]
+				transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
+					quotes: FieldValue.arrayUnion(newQuoteId),
+					updatedAt: new Date().toISOString()
 				});
-				throw error;
+			});
+
+			if (revisionConflict) {
+				return res
+					.status(409)
+					.json({ message: 'This quote or request changed before the revision was saved.' });
 			}
 
 			res.status(201).json({
@@ -973,6 +1070,9 @@ router.post(
 			});
 		} catch (error) {
 			console.error('Error creating quote revision:', error);
+			if (error instanceof FileValidationError) {
+				return res.status(400).json({ message: error.message });
+			}
 			res.status(500).json({ message: 'Failed to create quote revision' });
 		}
 	}
@@ -1003,8 +1103,17 @@ router.delete(
 				return res.status(400).json({ message: 'Cannot delete accepted quotes' });
 			}
 
-			// Delete quote
-			await quotesDB.delete(quoteId);
+			// Delete atomically only while the quote is not accepted. A
+			// concurrent acceptance and delete then have one clear winner.
+			const deleted = await quotesDB.deleteIf(
+				quoteId,
+				(current) => current.status !== 'accepted'
+			);
+			if (!deleted) {
+				return res
+					.status(409)
+					.json({ message: 'This quote was accepted and can no longer be deleted.' });
+			}
 
 			// Remove quote ID from request's quotes array
 			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
@@ -1090,6 +1199,7 @@ router.post(
 			// Process uploaded files
 			const files = [];
 			if (req.files && Array.isArray(req.files)) {
+				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
 					const { filePath, fileName } = await uploadFile(file);
 					files.push({
@@ -1127,38 +1237,34 @@ router.post(
 			const trimmedTerms = typeof additionalTerms === 'string' ? additionalTerms.trim() : '';
 			if (trimmedTerms) quote.additionalTerms = trimmedTerms;
 
-			// Save quote to database
-			await quotesDB.create(quote);
-
-			// Add quote ID to request's quotes array
+			// Publish the quote and its request link in one transaction.
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			const currentRequest = await requestRef.findById(requestId);
-			if (currentRequest) {
-				// Append atomically so two simultaneous submissions cannot
-				// overwrite each other's quote ID. The predicate also closes the
-				// gap between canSubmitQuote() and this write.
-				const appended = await requestRef.updateIf(
-					requestId,
-					(current) => isQuotingStatus(requestType, current.status),
-					{
-						quotes: FieldValue.arrayUnion(quoteId) as unknown as string[],
-						updatedAt: new Date().toISOString()
-					}
-				);
-				if (!appended.updated) {
-					await quotesDB.delete(quoteId);
-					return res
-						.status(409)
-						.json({ message: 'This request is no longer accepting new quotes.' });
-				}
+			let published = false;
+			await getFirestoreClient().runTransaction(async (transaction) => {
+				const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
+				if (!requestDoc.exists) return;
+				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+				if (!isQuotingStatus(requestType, currentRequest.status)) return;
 
-				// Move a still-open request into its sourcing state.
-				if (currentRequest.status === 'open') {
-					const nextStatus = requestType === 'work' ? 'awaiting_quotes' : 'quoting';
-					await requestRef.updateIf(requestId, (current) => current.status === 'open', {
-						status: nextStatus as WorkRequest['status'] & MaterialRequest['status']
-					});
-				}
+				transaction.create(quotesDB.getDocumentRef(quoteId), quote);
+				const nextStatus =
+					currentRequest.status === 'open'
+						? requestType === 'work'
+							? 'awaiting_quotes'
+							: 'quoting'
+						: currentRequest.status;
+				transaction.update(requestRef.getDocumentRef(requestId), {
+					quotes: FieldValue.arrayUnion(quoteId),
+					status: nextStatus,
+					updatedAt: new Date().toISOString()
+				});
+				published = true;
+			});
+
+			if (!published) {
+				return res
+					.status(409)
+					.json({ message: 'This request is no longer accepting new quotes.' });
 			}
 
 			// Create quote message in chat (QuoteMessage type)
@@ -1207,6 +1313,9 @@ router.post(
 			});
 		} catch (error) {
 			console.error('Error submitting quote through chat:', error);
+			if (error instanceof FileValidationError) {
+				return res.status(400).json({ message: error.message });
+			}
 			res.status(500).json({ message: 'Failed to submit quote' });
 		}
 	}

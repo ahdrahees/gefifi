@@ -37,9 +37,10 @@ describe('quote amount validation', () => {
 		expect(parseQuoteAmount('1250.50')).toBe(1250.5);
 	});
 
-	test('rejects negative, non-numeric, and non-finite amounts', () => {
+	test('rejects negative, non-numeric, boolean, and non-finite amounts', () => {
 		expect(parseQuoteAmount(-1)).toBeNull();
 		expect(parseQuoteAmount('abc')).toBeNull();
+		expect(parseQuoteAmount(true)).toBeNull();
 		expect(parseQuoteAmount(Number.POSITIVE_INFINITY)).toBeNull();
 	});
 });
@@ -55,10 +56,12 @@ describe('quote validity validation', () => {
 		expect(parseQuoteValidityDays(1)).toBe(1);
 	});
 
-	test('rejects zero, fractional, negative, and non-numeric values', () => {
+	test('rejects zero, fractional, huge, boolean, and non-numeric values', () => {
 		expect(parseQuoteValidityDays('0')).toBeNull();
 		expect(parseQuoteValidityDays('1.5')).toBeNull();
 		expect(parseQuoteValidityDays('-3')).toBeNull();
+		expect(parseQuoteValidityDays('100000001')).toBeNull();
+		expect(parseQuoteValidityDays(true)).toBeNull();
 		expect(parseQuoteValidityDays('abc')).toBeNull();
 	});
 });
