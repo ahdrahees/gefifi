@@ -41,6 +41,14 @@ function denied(windowStart: number, windowMs: number, now: number): DictationRa
 
 export class InMemoryRateLimitStore implements RateLimitStore {
 	private readonly buckets = new Map<string, { windowStart: number; count: number }>();
+	private calls = 0;
+
+	private prune(now: number, windowMs: number): void {
+		if (++this.calls % 1000 !== 0) return;
+		for (const [userId, bucket] of this.buckets) {
+			if (bucket.windowStart + windowMs < now) this.buckets.delete(userId);
+		}
+	}
 
 	async increment(
 		userId: string,
@@ -49,12 +57,39 @@ export class InMemoryRateLimitStore implements RateLimitStore {
 		limit: number,
 		now: number
 	): Promise<DictationRateLimitResult> {
+		this.prune(now, windowMs);
 		const bucket = this.buckets.get(userId);
+		// A request for an older window must not overwrite a newer bucket.
+		if (bucket && windowStart < bucket.windowStart) {
+			return denied(windowStart, windowMs, now);
+		}
 		const count = bucket?.windowStart === windowStart ? bucket.count : 0;
 		if (count >= limit) return denied(windowStart, windowMs, now);
 
 		this.buckets.set(userId, { windowStart, count: count + 1 });
 		return { allowed: true, retryAfterSeconds: 0 };
+	}
+
+	/**
+	 * Mirror a successful shared-store increment. Late mirrors from an older
+	 * window are ignored so they cannot replace the active window's count.
+	 */
+	mirror(
+		userId: string,
+		windowStart: number,
+		windowMs: number,
+		limit: number,
+		now: number
+	): 'stale' | 'full' | 'ok' {
+		this.prune(now, windowMs);
+		const bucket = this.buckets.get(userId);
+		if (bucket && windowStart < bucket.windowStart) return 'stale';
+
+		const count = bucket?.windowStart === windowStart ? bucket.count : 0;
+		if (count >= limit) return 'full';
+
+		this.buckets.set(userId, { windowStart, count: count + 1 });
+		return 'ok';
 	}
 
 	clear(): void {
@@ -119,8 +154,8 @@ export async function checkDictationRateLimit(
 		// counted against the same per-window allowance instead of a second,
 		// independent bucket that would effectively double the limit.
 		if (result.allowed && store !== fallbackStore) {
-			const mirrored = await fallbackStore.increment(userId, windowStart, windowMs, perUser, now);
-			if (!mirrored.allowed) return mirrored;
+			const mirrored = fallbackStore.mirror(userId, windowStart, windowMs, perUser, now);
+			if (mirrored === 'full') return denied(windowStart, windowMs, now);
 		}
 
 		return result;
