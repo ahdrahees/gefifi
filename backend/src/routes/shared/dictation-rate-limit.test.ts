@@ -50,6 +50,37 @@ describe('dictation rate limit', () => {
 		expect(result.allowed).toBe(true);
 	});
 
+	test('does not double the limit when the shared store fails intermittently', async () => {
+		let fail = false;
+		const flakyStore = {
+			increment: async (
+				userId: string,
+				windowStart: number,
+				windowMs: number,
+				limit: number,
+				now: number
+			) => {
+				if (fail) throw new Error('store down');
+				const result = await store.increment(userId, windowStart, windowMs, limit, now);
+				return result;
+			}
+		};
+
+		expect((await checkDictationRateLimit('user-a', 1_000, options, flakyStore)).allowed).toBe(
+			true
+		);
+
+		fail = true;
+		expect((await checkDictationRateLimit('user-a', 2_000, options, flakyStore)).allowed).toBe(
+			true
+		);
+
+		fail = false;
+		expect((await checkDictationRateLimit('user-a', 3_000, options, flakyStore)).allowed).toBe(
+			false
+		);
+	});
+
 	test('shares the window through the Firestore store', async () => {
 		const docs = new Map<string, Record<string, unknown>>();
 		const fakeDb = {

@@ -1,6 +1,6 @@
 // backend/src/routes/shared/dictation-rate-limit.ts
 //
-// Distributed per-user sliding-window limiter backed by Firestore. There is
+// Distributed per-user fixed-window limiter backed by Firestore. There is
 // intentionally no shared global bucket: a global cap would let a handful of
 // accounts disable dictation for every other user.
 
@@ -112,7 +112,18 @@ export async function checkDictationRateLimit(
 	const windowStart = Math.floor(now / windowMs) * windowMs;
 
 	try {
-		return await store.increment(userId, windowStart, windowMs, perUser, now);
+		const result = await store.increment(userId, windowStart, windowMs, perUser, now);
+
+		// Mirror successful distributed increments into the local bucket. If
+		// the shared store then fails intermittently, fallback requests are
+		// counted against the same per-window allowance instead of a second,
+		// independent bucket that would effectively double the limit.
+		if (result.allowed && store !== fallbackStore) {
+			const mirrored = await fallbackStore.increment(userId, windowStart, windowMs, perUser, now);
+			if (!mirrored.allowed) return mirrored;
+		}
+
+		return result;
 	} catch {
 		// Keep dictation available if Firestore is briefly unavailable; the
 		// in-process fallback still bounds a single instance.
