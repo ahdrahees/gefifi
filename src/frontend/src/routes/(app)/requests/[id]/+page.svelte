@@ -558,7 +558,7 @@
 			rows.push({
 				key: 'location',
 				label: 'Location',
-				value: workRequest.location?.trim() || '—'
+				value: locationLabel
 			});
 		}
 
@@ -566,7 +566,7 @@
 			rows.push({
 				key: 'delivery-location',
 				label: 'Delivery location',
-				value: materialRequest.deliveryLocation?.trim() || '—'
+				value: locationLabel
 			});
 			rows.push({
 				key: 'delivery-date',
@@ -1113,9 +1113,10 @@
 			!validityText ||
 			!Number.isFinite(parsedValidity) ||
 			!Number.isInteger(parsedValidity) ||
-			parsedValidity < 1
+			parsedValidity < 1 ||
+			parsedValidity > 3650
 		) {
-			errors.validityDays = 'Enter whole days, at least 1.';
+			errors.validityDays = 'Enter whole days between 1 and 3,650.';
 		}
 
 		quoteFormErrors = errors;
@@ -1464,18 +1465,35 @@
 		if (!request || !requestType || !userId || isExpressingInterest) return;
 		if (!matchesProviderRole || !requestAcceptsNewQuotes || providerIsInvited) return;
 
+		const origin = {
+			requestId: request.id,
+			requestType,
+			customerId: request.customerId,
+			sequence: requestSequence
+		};
 		isExpressingInterest = true;
 		try {
 			const result = await apiClient.sendInterest({
-				targetUserId: request.customerId,
-				...(requestType === 'work'
-					? { workRequestId: request.id }
-					: { materialRequestId: request.id }),
+				targetUserId: origin.customerId,
+				...(origin.requestType === 'work'
+					? { workRequestId: origin.requestId }
+					: { materialRequestId: origin.requestId }),
 				predefinedMessageKey:
-					requestType === 'work'
+					origin.requestType === 'work'
 						? 'PROVIDER_INTEREST_IN_WORK_REQUEST'
 						: 'SUPPLIER_INTEREST_IN_MATERIAL_REQUEST'
 			});
+
+			// The user may have opened another request while interest was
+			// pending. Do not update the new page or redirect to the old chat.
+			if (
+				requestSequence !== origin.sequence ||
+				id !== origin.requestId ||
+				requestType !== origin.requestType ||
+				request?.id !== origin.requestId
+			) {
+				return;
+			}
 
 			if (requestType === 'work') {
 				request = {

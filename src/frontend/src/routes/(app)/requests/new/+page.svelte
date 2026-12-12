@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -432,13 +432,30 @@
 		)
 	);
 	const hasUnsavedChanges = $derived(
-		!createdId && (hasWorkContent || hasMaterialContent)
+		(hasWorkContent && createdType !== 'work') ||
+			(hasMaterialContent && createdType !== 'material')
 	);
 
 	function handleBeforeUnload(event: BeforeUnloadEvent) {
 		event.preventDefault();
 		event.returnValue = '';
 	}
+
+	beforeNavigate((navigation) => {
+		if (!hasUnsavedChanges) return;
+		// The window handler covers full-page unloads.
+		if (navigation.type === 'leave') return;
+		const to = navigation.to?.url;
+		if (!to) return;
+		// Switching request type on the same page keeps both forms' entries.
+		if (
+			to.pathname === page.url.pathname &&
+			to.searchParams.get('type') !== page.url.searchParams.get('type')
+		) {
+			return;
+		}
+		if (!window.confirm('Discard your unsaved request?')) navigation.cancel();
+	});
 
 	const workCategoryItems = $derived.by(() => {
 		const items: Array<{ label: string; value: string }> = WORK_CATEGORIES.map((category) => ({

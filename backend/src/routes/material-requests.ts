@@ -11,6 +11,20 @@ const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialReq
 
 const router = Router();
 
+/**
+ * Quantities are free-form strings with units ("5 bags", "500 ft"). Validate
+ * the leading positive number without discarding the unit.
+ */
+function hasPositiveQuantity(value: unknown): boolean {
+	if (typeof value !== 'string' && typeof value !== 'number') return false;
+	const text = String(value).trim();
+	if (!text) return false;
+	const match = text.match(/^(\d+(?:\.\d+)?)/);
+	if (!match) return false;
+	const amount = Number(match[1]);
+	return Number.isFinite(amount) && amount > 0;
+}
+
 /** Statuses a supplier may discover and express interest in without an invite. */
 export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'];
 
@@ -152,12 +166,10 @@ router.post(
 
 			// Basic validation for items array
 			for (const item of items) {
-				const quantity = Number(item?.quantity);
 				if (
 					typeof item?.itemName !== 'string' ||
 					!item.itemName.trim() ||
-					!Number.isFinite(quantity) ||
-					quantity <= 0
+					!hasPositiveQuantity(item?.quantity)
 				) {
 					return res.status(400).json({
 						message: 'Each item must have an itemName and a quantity greater than zero.'
