@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { Contract, ContractComment, Attachment } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { uploadEntityAttachment } from '../file-storage';
+import { FileValidationError, assertFileContentType, uploadEntityAttachment } from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
 import { attachmentUpload } from './shared/middleware';
 import crypto from 'crypto';
@@ -86,6 +86,7 @@ router.post(
             // --- Upload Attachments (if any) ---
             let attachments: any[] = [];
             if (files && files.length > 0) {
+                for (const file of files) assertFileContentType(file);
                 const uploadPromises = files.map((file) =>
                     uploadEntityAttachment(file, 'contracts', contractId)
                 );
@@ -355,7 +356,9 @@ router.put(
         } catch (error: unknown) {
             console.error('Error updating contract status:', error);
             const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
-            res.status(500).json({ message: 'Failed to update contract status.', error: errorMessage });
+            res
+                .status(error instanceof FileValidationError ? 400 : 500)
+                .json({ message: 'Failed to update contract status.', error: errorMessage });
         }
     }
 );

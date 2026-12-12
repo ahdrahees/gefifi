@@ -107,6 +107,24 @@ describe('file content validation', () => {
 		expect(() => assertFileContentType(file('fake.pdf', 'application/pdf', png))).toThrow(
 			'File content does not match its type'
 		);
+		expect(() => assertFileContentType(file('photo.png', 'image/jpeg', png))).toThrow();
+	});
+
+	it('does not mistake SVG text containing SECTION for DXF', () => {
+		expect(() =>
+			assertFileContentType(
+				file('logo.svg', 'image/svg+xml', Buffer.from('<svg><title>SECTION</title></svg>'))
+			)
+		).not.toThrow();
+	});
+
+	it('reads the RIFF fourcc at byte offset despite binary length bytes', () => {
+		const webpWithHighBytes = Buffer.from([
+			0x52, 0x49, 0x46, 0x46, 0xc2, 0x80, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50
+		]);
+		expect(() =>
+			assertFileContentType(file('photo.webp', 'image/webp', webpWithHighBytes))
+		).not.toThrow();
 	});
 
 	it('rejects unsupported extensions and empty files', () => {

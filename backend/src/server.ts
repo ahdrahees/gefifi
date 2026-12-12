@@ -253,7 +253,7 @@ app.post(
 			console.error('Voice upload endpoint error:', error);
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during voice upload.';
-			res.status(500).json({ message });
+			res.status(error instanceof FileValidationError ? 400 : 500).json({ message });
 		}
 	}
 );
@@ -313,8 +313,8 @@ app.post(
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during file upload.';
 
-			// Handle multer errors
-			if (message.includes('File type not allowed')) {
+			// Handle multer and content-validation errors
+			if (error instanceof FileValidationError || message.includes('File type not allowed')) {
 				return res.status(400).json({ message });
 			}
 			if (message.includes('File too large')) {

@@ -119,19 +119,21 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (hasBytes(buffer, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
 	if (hasBytes(buffer, 0, [0xff, 0xd8, 0xff])) return 'jpeg';
 	if (ascii(buffer, 6) === 'GIF87a' || ascii(buffer, 6) === 'GIF89a') return 'gif';
-	if (ascii(buffer, 4) === 'RIFF' && ascii(buffer, 16).slice(8, 12) === 'WEBP') return 'webp';
+	if (ascii(buffer, 4) === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WEBP')
+		return 'webp';
 	if (ascii(buffer, 5) === '%PDF-') return 'pdf';
 	if (hasBytes(buffer, 0, [0x50, 0x4b, 0x03, 0x04])) return 'zip';
 	if (hasBytes(buffer, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return 'ole';
 	if (ascii(buffer, 4) === 'AC10') return 'dwg';
-	if (ascii(buffer, 2048).includes('SECTION')) return 'dxf';
+	if (/^0\r?\nSECTION\b/i.test(ascii(buffer, 64))) return 'dxf';
 	const text = ascii(buffer, 2048).toLowerCase();
 	if (text.includes('<svg')) return 'svg';
 	if (hasBytes(buffer, 0, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm';
 	if (ascii(buffer, 4) === 'OggS') return 'ogg';
 	if (ascii(buffer, 3) === 'ID3' || hasBytes(buffer, 0, [0xff, 0xfb])) return 'mp3';
-	if (ascii(buffer, 4) === 'RIFF' && ascii(buffer, 16).slice(8, 12) === 'WAVE') return 'wav';
-	if (ascii(buffer, 12).slice(4, 8) === 'ftyp') return 'mp4';
+	if (ascii(buffer, 4) === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WAVE')
+		return 'wav';
+	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') return 'mp4';
 	return null;
 }
 
@@ -182,8 +184,19 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] {
 		'audio/x-m4a': ['mp4']
 	};
 
-	const expected = [...(byExtension[extension] ?? []), ...(byMime[file.mimetype] ?? [])];
-	return [...new Set(expected)];
+	const extensionSignatures = byExtension[extension] ?? [];
+	const mimeSignatures = byMime[file.mimetype] ?? [];
+
+	if (extensionSignatures.length > 0 && mimeSignatures.length > 0) {
+		// A recognized extension and a specific MIME type must agree. Treat
+		// application/octet-stream as a generic fallback for CAD files.
+		if (file.mimetype === 'application/octet-stream') {
+			return extensionSignatures;
+		}
+		return extensionSignatures.filter((signature) => mimeSignatures.includes(signature));
+	}
+
+	return extensionSignatures.length > 0 ? extensionSignatures : mimeSignatures;
 }
 
 /**
