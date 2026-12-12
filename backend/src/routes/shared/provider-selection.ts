@@ -9,6 +9,23 @@ type SelectionContract = Pick<
 
 const SELECTED_CONTRACT_STATUSES = new Set(['signed', 'in_progress', 'completed', 'disputed']);
 
+type SelectionSnapshot = { docs: Array<{ data: () => unknown }> };
+type SelectionStore = {
+	getCollectionRef: () => {
+		where: (
+			field: string,
+			operator: string,
+			value: string
+		) => { get: () => Promise<SelectionSnapshot> };
+	};
+};
+type SelectionStores = { quotes: SelectionStore; contracts: SelectionStore };
+
+const defaultSelectionStores: SelectionStores = {
+	quotes: quotesDB as unknown as SelectionStore,
+	contracts: contractsDB as unknown as SelectionStore
+};
+
 /**
  * The accepted quote owner wins. When the request was contracted without an
  * accepted quote, only the provider on its signed contract is selected;
@@ -40,18 +57,18 @@ export function isSelectedProviderFrom(
 	});
 }
 
-
 /** Loads only the quotes and contracts for one request, then applies the rule. */
 export async function isSelectedProvider(
 	requestId: string,
 	requestType: 'work' | 'material',
-	userId: string
+	userId: string,
+	stores: SelectionStores = defaultSelectionStores
 ): Promise<boolean> {
 	const [quoteSnapshot, contractSnapshot] = await Promise.all([
-		quotesDB.getCollectionRef().where('requestId', '==', requestId).get(),
+		stores.quotes.getCollectionRef().where('requestId', '==', requestId).get(),
 		requestType === 'work'
-			? contractsDB.getCollectionRef().where('workRequestId', '==', requestId).get()
-			: contractsDB.getCollectionRef().where('materialRequestId', '==', requestId).get()
+			? stores.contracts.getCollectionRef().where('workRequestId', '==', requestId).get()
+			: stores.contracts.getCollectionRef().where('materialRequestId', '==', requestId).get()
 	]);
 	return isSelectedProviderFrom(
 		requestId,

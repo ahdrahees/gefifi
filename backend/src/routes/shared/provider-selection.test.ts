@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isSelectedProviderFrom } from './provider-selection';
+import { isSelectedProvider, isSelectedProviderFrom } from './provider-selection';
 
 const quote = (
 	requestId: string,
@@ -110,5 +110,54 @@ describe('isSelectedProviderFrom', () => {
 				[contract('mr-1', 'signed', 'supplier-2', 'material')]
 			)
 		).toBe(false);
+	});
+});
+
+
+function fakeStore(documents: unknown[], queried: string[]) {
+	return {
+		getCollectionRef: () => ({
+			where: (field: string, _operator: string, value: string) => {
+				queried.push(`${field}=${value}`);
+				return {
+					get: async () => ({ docs: documents.map((data) => ({ data: () => data })) })
+				};
+			}
+		})
+	};
+}
+
+describe('isSelectedProvider loader', () => {
+	test('queries and selects the accepted quote owner for a work request', async () => {
+		const queried: string[] = [];
+		const selected = await isSelectedProvider('wr-1', 'work', 'expert-1', {
+			quotes: fakeStore([quote('wr-1', 'accepted', 'expert-1')], queried),
+			contracts: fakeStore([], queried)
+		});
+		expect(selected).toBe(true);
+		expect(queried).toContain('requestId=wr-1');
+		expect(queried).toContain('workRequestId=wr-1');
+	});
+
+	test('queries material contracts by materialRequestId', async () => {
+		const queried: string[] = [];
+		const selected = await isSelectedProvider('mr-1', 'material', 'supplier-1', {
+			quotes: fakeStore([], queried),
+			contracts: fakeStore(
+				[contract('mr-1', 'signed', 'supplier-1', 'material')],
+				queried
+			)
+		});
+		expect(selected).toBe(true);
+		expect(queried).toContain('materialRequestId=mr-1');
+	});
+
+	test('denies association-only providers with no quote or contract', async () => {
+		const queried: string[] = [];
+		const selected = await isSelectedProvider('wr-1', 'work', 'expert-1', {
+			quotes: fakeStore([], queried),
+			contracts: fakeStore([], queried)
+		});
+		expect(selected).toBe(false);
 	});
 });
