@@ -379,8 +379,7 @@
 	let submitting = $state(false);
 	let submitStage = $state('');
 	let submitError = $state<{ type: RequestType; message: string } | null>(null);
-	let createdId = $state('');
-	let createdType = $state<RequestType | null>(null);
+	let createdIds = $state<Record<RequestType, string>>({ work: '', material: '' });
 	let failedAttachmentCount = $state(0);
 
 	let linkableRequests = $state<WorkRequestResponse[]>([]);
@@ -405,8 +404,9 @@
 	);
 	const showWorkSummary = $derived(attempted.work && hasWorkErrors);
 	const showMaterialSummary = $derived(attempted.material && hasMaterialErrors);
-	const activeCreated = $derived(createdType === activeType && createdId.length > 0);
-	const canSubmit = $derived(!submitting && createdType !== activeType);
+	const createdId = $derived(createdIds[activeType]);
+	const activeCreated = $derived(createdId.length > 0);
+	const canSubmit = $derived(!submitting && createdId.length === 0);
 
 	const hasWorkContent = $derived(
 		Boolean(
@@ -436,8 +436,8 @@
 		)
 	);
 	const hasUnsavedChanges = $derived(
-		(hasWorkContent && createdType !== 'work') ||
-			(hasMaterialContent && createdType !== 'material')
+		(hasWorkContent && !createdIds.work) ||
+			(hasMaterialContent && !createdIds.material)
 	);
 
 	function handleBeforeUnload(event: BeforeUnloadEvent) {
@@ -648,7 +648,7 @@
 
 	function handleSubmit(event?: SubmitEvent) {
 		event?.preventDefault();
-		if (submitting || createdType === activeType) return;
+		if (submitting || createdIds[activeType]) return;
 
 		if (activeType === 'work') {
 			attempted.work = true;
@@ -762,13 +762,12 @@
 			}
 
 			const created = await apiClient.createWorkRequest(payload);
-			createdId = created.id;
-			createdType = 'work';
+			createdIds.work = created.id;
 			const href = `/requests/${encodeURIComponent(created.id)}?type=work`;
 			await completeHandoff(href, 'Request created');
 			await goto(resolve(href as '/'));
 		} catch (cause) {
-			if (!createdId) {
+			if (!createdIds.work) {
 				submitError = {
 					type: 'work',
 					message: messageFor(cause, 'Could not create this work request.')
@@ -822,8 +821,7 @@
 			}
 
 			const created = await apiClient.createMaterialRequest(payload);
-			createdId = created.id;
-			createdType = 'material';
+			createdIds.material = created.id;
 			const href = `/requests/${encodeURIComponent(created.id)}?type=material`;
 			await completeHandoff(href, 'Request created');
 
@@ -845,7 +843,7 @@
 
 			await goto(resolve(href as '/'));
 		} catch (cause) {
-			if (!createdId) {
+			if (!createdIds.material) {
 				submitError = {
 					type: 'material',
 					message: messageFor(cause, 'Could not create this material request.')
