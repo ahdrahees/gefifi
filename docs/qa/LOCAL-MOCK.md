@@ -147,7 +147,24 @@ If the 8444 proxy points at 5173, open `https://<qa-host>:8444`.
 
 ## 6. Sign in as a seeded user
 
-Read `.tmp/local-tokens.json` and set the token for the role you want:
+Easiest: the **Local dev · test users** panel on `/auth/login`. It lists every
+active seeded `@example.test` account; one click signs you in.
+
+How it stays out of production:
+
+- The panel and its dynamic import are guarded by `import.meta.env.DEV`, which
+  Vite replaces with `false` in production builds; Rollup then removes the
+  panel and never emits `src/lib/dev/devTestLogin.ts`.
+- Token minting and the user list are implemented as a Vite dev-server
+  middleware in `vite.local.config.ts` (endpoints `/__dev-test/users`,
+  `/__dev-test/login`). That config is only used by `vite dev`; `vite build`
+  and the Express backend never load it, so no production server route exists.
+- Minting reads `JWT_SECRET` from `backend/.env` and the users from the local
+  Firestore emulator; it refuses anything that is not a seeded user (`local-*`
+  id + `@example.test` email).
+
+Manual fallback — read `.tmp/local-tokens.json` and set the token for the role
+you want:
 
 ```js
 const tokens = {/* contents of .tmp/local-tokens.json */};

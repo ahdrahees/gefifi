@@ -29,7 +29,13 @@
 	} from 'phosphor-svelte';
 	import { API_BASE_URL } from '$lib/config';
 	import Logo from '$lib/shell/Logo.svelte';
-	import { authState, sendOtp, verifyOtp } from '$lib/states/auth.svelte';
+	import type { DevTestUser } from '$lib/dev/devTestLogin';
+	import {
+		authState,
+		sendOtp,
+		updateAuthData,
+		verifyOtp
+	} from '$lib/states/auth.svelte';
 	import {
 		beginAuthTransition,
 		endAuthTransition,
@@ -62,6 +68,31 @@
 	// new-user hop to /auth/complete-profile.
 	let authFlowStarted = $state(false);
 	let authLoaderQaTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// Dev-only seeded test-user panel. import.meta.env.DEV is folded to false
+	// in production builds, so the panel and the dynamic import below are
+	// removed by Rollup. Token minting lives in vite.local.config.ts (dev
+	// server only); no production backend route exists.
+	const showDevTestLogin = import.meta.env.DEV;
+	let devTestUsers = $state.raw<DevTestUser[]>([]);
+	let devLoginUserId = $state<string | null>(null);
+
+	async function handleDevTestLogin(user: DevTestUser) {
+		authFlowStarted = true;
+		devLoginUserId = user.id;
+		errorMessage = null;
+		try {
+			const { devTestLogin } = await import('$lib/dev/devTestLogin');
+			const result = await devTestLogin(user.id);
+			await updateAuthData(result.token, result.user);
+			goto(homePath, { replaceState: true });
+		} catch (error: unknown) {
+			errorMessage =
+				error instanceof Error ? error.message : 'Dev test login failed. Please try again.';
+		} finally {
+			devLoginUserId = null;
+		}
+	}
 
 	const googleStartHref = $derived(
 		browser
@@ -202,6 +233,14 @@
 	});
 
 	onMount(() => {
+		if (showDevTestLogin) {
+			void import('$lib/dev/devTestLogin')
+				.then(({ fetchDevTestUsers }) => fetchDevTestUsers())
+				.then((users) => {
+					devTestUsers = users;
+				});
+		}
+
 		// Dev-only preview of the global auth loader: /auth/login?authLoader=1.
 		if (
 			import.meta.env.DEV &&
@@ -433,6 +472,38 @@
 					</svg>
 					<span>Continue with Google</span>
 				</a>
+
+				{#if showDevTestLogin && devTestUsers.length > 0}
+					<div class="grid gap-2" data-testid="dev-test-login">
+						<div class="flex items-center gap-3">
+							<Separator class="flex-1" />
+							<span class="caption text-muted-foreground shrink-0">Local dev · test users</span>
+							<Separator class="flex-1" />
+						</div>
+						<div class="grid max-h-56 gap-1 overflow-y-auto pr-1">
+							{#each devTestUsers as user (user.id)}
+								<Button
+									variant="outline"
+									size="sm"
+									class="w-full"
+									disabled={devLoginUserId !== null || isLoading}
+									loading={devLoginUserId === user.id}
+									loadingText="Signing in…"
+									onclick={() => void handleDevTestLogin(user)}
+								>
+									<span class="body-sm-strong">{user.name}</span>
+									<span class="caption text-muted-foreground">
+										{user.userType} · {user.email}
+									</span>
+								</Button>
+							{/each}
+						</div>
+						<p class="caption text-muted-foreground">
+							Local seeded accounts only. Dev server feature — never included in production
+							builds.
+						</p>
+					</div>
+				{/if}
 			</CardBody>
 		</Card>
 
