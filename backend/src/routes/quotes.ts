@@ -659,7 +659,50 @@ router.put(
 				return res.status(400).json({ message: 'No editable fields were provided.' });
 			}
 
-			await quotesDB.update(quoteId, updateData);
+			// Recheck editability in the same transaction as the write. A quote
+			// accepted between the checks above and this point must not have its
+			// agreed terms overwritten by an in-flight edit.
+			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
+			type EditOutcome =
+				{ kind: 'updated' } | { kind: 'conflict'; status: number; message: string };
+			const editOutcome = await getFirestoreClient().runTransaction(
+				async (transaction): Promise<EditOutcome> => {
+					const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+					if (!quoteDoc.exists) {
+						return { kind: 'conflict', status: 404, message: 'Quote not found' };
+					}
+					const currentQuote = quoteDoc.data() as Quote;
+					if (!['draft', 'submitted', 'under_review'].includes(currentQuote.status)) {
+						return {
+							kind: 'conflict',
+							status: 409,
+							message: 'This quote can no longer be edited. Submit a revision instead.'
+						};
+					}
+
+					const requestDoc = await transaction.get(
+						requestRef.getDocumentRef(currentQuote.requestId)
+					);
+					if (!requestDoc.exists) {
+						return { kind: 'conflict', status: 404, message: 'Linked request not found' };
+					}
+					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+					if (!isQuotingStatus(currentQuote.requestType, currentRequest.status)) {
+						return {
+							kind: 'conflict',
+							status: 409,
+							message: 'This request is no longer accepting quote edits.'
+						};
+					}
+
+					transaction.update(quotesDB.getDocumentRef(quoteId), updateData);
+					return { kind: 'updated' };
+				}
+			);
+
+			if (editOutcome.kind === 'conflict') {
+				return res.status(editOutcome.status).json({ message: editOutcome.message });
+			}
 
 			// Get updated quote
 			const updatedQuote = await quotesDB.findById(quoteId);
@@ -910,10 +953,62 @@ router.put(
 					return res.status(outcome.status).json({ message: outcome.message });
 				}
 			} else {
-				await quotesDB.update(quoteId, {
-					status: nextStatus,
-					updatedAt: new Date().toISOString()
-				});
+				// A rejection or expiry must not overwrite a winning quote if
+				// acceptance committed after the checks above.
+				type StatusOutcome =
+					{ kind: 'updated' } | { kind: 'conflict'; status: number; message: string };
+				const statusOutcome = await getFirestoreClient().runTransaction(
+					async (transaction): Promise<StatusOutcome> => {
+						const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+						if (!quoteDoc.exists) {
+							return { kind: 'conflict', status: 404, message: 'Quote not found' };
+						}
+						const currentQuote = quoteDoc.data() as Quote;
+
+						const requestDoc = await transaction.get(
+							requestRef.getDocumentRef(existingQuote.requestId)
+						);
+						if (!requestDoc.exists) {
+							return { kind: 'conflict', status: 404, message: 'Linked request not found' };
+						}
+						const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+
+						if (currentRequest.status === 'contracted') {
+							return {
+								kind: 'conflict',
+								status: 400,
+								message: 'This request is already contracted, so other quote statuses are locked.'
+							};
+						}
+						if (terminalStatuses.includes(currentRequest.status)) {
+							return {
+								kind: 'conflict',
+								status: 400,
+								message: `Cannot change a quote on a request in '${currentRequest.status}' status.`
+							};
+						}
+						if (currentQuote.status === nextStatus) {
+							return { kind: 'updated' };
+						}
+						if (!canTransitionQuoteStatus(currentQuote.status, nextStatus)) {
+							return {
+								kind: 'conflict',
+								status: 400,
+								message: `A quote with status ${currentQuote.status} cannot be changed to ${nextStatus}.`
+							};
+						}
+
+						transaction.update(quotesDB.getDocumentRef(quoteId), {
+							status: nextStatus,
+							updatedAt: new Date().toISOString()
+						});
+						return { kind: 'updated' };
+					}
+				);
+
+				if (statusOutcome.kind === 'conflict') {
+					return res.status(statusOutcome.status).json({ message: statusOutcome.message });
+				}
 			}
 
 			await sendQuoteStatusNotification(existingQuote, nextStatus);

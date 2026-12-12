@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { agentApprovalsDB, quotesDB } from '../data';
-import { WorkRequest } from '../interfaces';
+import { agentApprovalsDB, contractsDB, quotesDB } from '../data';
+import { Contract, WorkRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
 import crypto from 'crypto';
@@ -10,6 +10,36 @@ import crypto from 'crypto';
 const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 
 const router = Router();
+
+/**
+ * The provider is the accepted quote owner, or the other party of a signed
+ * contract when the request was contracted without an accepted quote.
+ */
+async function isSelectedProvider(
+	requestId: string,
+	requestType: 'work' | 'material',
+	userId: string
+): Promise<boolean> {
+	const acceptedQuote = (await quotesDB.getAll()).find(
+		(quote) =>
+			quote.requestId === requestId &&
+			quote.requestType === requestType &&
+			quote.status === 'accepted'
+	);
+	if (acceptedQuote) return acceptedQuote.expertSupplierId === userId;
+
+	const signedContract = (await contractsDB.getAll()).find((contract) => {
+		const linkedRequestId =
+			requestType === 'work' ? contract.workRequestId : contract.materialRequestId;
+		return (
+			linkedRequestId === requestId &&
+			contract.expertSupplierId === userId &&
+			['signed', 'in_progress', 'completed', 'disputed'].includes(contract.status)
+		);
+	});
+	return Boolean(signedContract);
+}
+
 
 /** Statuses an expert may discover and express interest in without an invite. */
 export const WORK_DISCOVERY_STATUSES: readonly string[] = [
@@ -397,13 +427,7 @@ router.put(
 						.status(403)
 						.json({ message: 'Experts can only start, complete, or dispute a contracted request.' });
 				}
-				const acceptedQuote = (await quotesDB.getAll()).find(
-					(quote) =>
-						quote.requestId === workRequestId &&
-						quote.requestType === 'work' &&
-						quote.status === 'accepted'
-				);
-				if (!acceptedQuote || acceptedQuote.expertSupplierId !== user.id) {
+				if (!(await isSelectedProvider(workRequestId, 'work', user.id))) {
 					return res
 						.status(403)
 						.json({ message: 'Only the selected expert can update this request.' });

@@ -265,6 +265,16 @@
 		const userType = authState.user?.userType;
 		if (!request || !requestType || !userType) return [];
 
+		const acceptedQuoteProviderId = quotes.find(
+			(quote) => quote.status === 'accepted'
+		)?.expertSupplierId;
+		const signedContractProviderId =
+			contract &&
+			['signed', 'in_progress', 'completed', 'disputed'].includes(contract.status)
+				? contract.expertSupplierId
+				: undefined;
+		const selectedProviderId = acceptedQuoteProviderId ?? signedContractProviderId;
+
 		const actions: StatusAction[] = [];
 		const add = (action: StatusAction) => {
 			if (!actions.some((candidate) => candidate.value === action.value)) {
@@ -296,7 +306,6 @@
 				}
 			}
 
-			const selectedProviderId = quotes.find((quote) => quote.status === 'accepted')?.expertSupplierId;
 			if (userType === 'expert' && selectedProviderId === authState.user?.id) {
 				if (status === 'contracted') {
 					add({
@@ -338,7 +347,6 @@
 				}
 			}
 
-			const selectedProviderId = quotes.find((quote) => quote.status === 'accepted')?.expertSupplierId;
 			if (userType === 'supplier' && selectedProviderId === authState.user?.id) {
 				if (status === 'ordered') {
 					add({
@@ -1230,7 +1238,14 @@
 
 		if (matches.length === 0) return null;
 
-		return matches.sort((a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt))[0];
+		// Show the live agreement rather than an older cancelled or terminated
+		// one when the request has more than one contract record.
+		const active = matches.filter(
+			(candidate) => !['cancelled', 'terminated'].includes(candidate.status)
+		);
+		return (active.length > 0 ? active : matches).sort(
+			(a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt)
+		)[0];
 	}
 
 	function buildChatMap(

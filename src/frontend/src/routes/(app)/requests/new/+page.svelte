@@ -262,12 +262,20 @@
 		return first ? first.toString().slice(0, 10) : '';
 	}
 
-	const todayDate = (() => {
+	function currentTodayDate() {
 		const now = new Date();
 		const month = String(now.getMonth() + 1).padStart(2, '0');
 		const day = String(now.getDate()).padStart(2, '0');
 		return parseDate(`${now.getFullYear()}-${month}-${day}`);
-	})();
+	}
+
+	let todayDate = $state(currentTodayDate());
+
+	// The page can stay open past midnight; refresh the selectable minimum when
+	// a calendar opens so it never disagrees with submission validation.
+	function refreshDateMinimum() {
+		todayDate = currentTodayDate();
+	}
 
 	function startOfToday(): number {
 		const now = new Date();
@@ -1165,6 +1173,9 @@
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={workForm.expirationDate}
 							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="work-expiration-date"
 						>
 							<DatePickerLabel>
@@ -1363,6 +1374,9 @@
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.deliveryDate}
 							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="material-delivery-date"
 						>
 							<DatePickerLabel>
@@ -1388,6 +1402,9 @@
 							positioning={{ placement: 'bottom-end', gutter: 6 }}
 							bind:value={materialForm.expirationDate}
 							min={todayDate}
+							onOpenChange={(details) => {
+								if (details.open) refreshDateMinimum();
+							}}
 							name="material-expiration-date"
 						>
 							<DatePickerLabel>
