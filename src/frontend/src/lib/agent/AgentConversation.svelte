@@ -181,6 +181,7 @@
 
 	function openHistory() {
 		closeAgent();
+		inlineAgentState.sessionId = null;
 		void goto(resolve('/agent'));
 	}
 
@@ -311,15 +312,13 @@
 		</div>
 	{/if}
 
-	{#if !visibleLoadError}
-		<div class="border-hairline border-t px-3 py-3">
-			<AgentComposer
-				disabled={isBusy}
-				placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
-				{context}
-				dictationScope={activeSessionId ?? 'new-inline-chat'}
-				onsubmit={handleSend}
-			/>
-		</div>
-	{/if}
+	<div class="border-hairline border-t px-3 py-3">
+		<AgentComposer
+			disabled={isBusy || Boolean(visibleLoadError)}
+			placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
+			{context}
+			dictationScope={activeSessionId ?? 'new-inline-chat'}
+			onsubmit={handleSend}
+		/>
+	</div>
 </div>
