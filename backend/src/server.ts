@@ -69,7 +69,12 @@ console.log('--- END DIAGNOSTIC LOGGING ---');
 
 // Import API routes
 import apiRoutes, { chatFileUpload } from './routes';
-import { uploadFile, uploadAudioFile, uploadChatAttachment } from './file-storage';
+import {
+	FileValidationError,
+	uploadFile,
+	uploadAudioFile,
+	uploadChatAttachment
+} from './file-storage';
 import { authenticateToken, AuthenticatedRequest } from './auth';
 
 const app: Express = express();
@@ -204,7 +209,7 @@ app.post(
 			console.error('File upload endpoint error:', error);
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during file upload.';
-			res.status(500).json({ message });
+			res.status(error instanceof FileValidationError ? 400 : 500).json({ message });
 		}
 	}
 );

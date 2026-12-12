@@ -85,6 +85,131 @@ const generateUniqueFilename = (originalName: string): string => {
 	return `${Date.now()}-${randomString}${extension}`;
 };
 
+export class FileValidationError extends Error {
+	readonly status = 400;
+}
+
+type FileSignature =
+	| 'png'
+	| 'jpeg'
+	| 'gif'
+	| 'webp'
+	| 'pdf'
+	| 'zip'
+	| 'ole'
+	| 'dwg'
+	| 'dxf'
+	| 'svg'
+	| 'webm'
+	| 'ogg'
+	| 'mp3'
+	| 'wav'
+	| 'mp4';
+
+function hasBytes(buffer: Buffer, offset: number, bytes: number[]): boolean {
+	if (buffer.length < offset + bytes.length) return false;
+	return bytes.every((byte, index) => buffer[offset + index] === byte);
+}
+
+function ascii(buffer: Buffer, length: number): string {
+	return buffer.subarray(0, Math.min(length, buffer.length)).toString('utf8');
+}
+
+function detectSignature(buffer: Buffer): FileSignature | null {
+	if (hasBytes(buffer, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
+	if (hasBytes(buffer, 0, [0xff, 0xd8, 0xff])) return 'jpeg';
+	if (ascii(buffer, 6) === 'GIF87a' || ascii(buffer, 6) === 'GIF89a') return 'gif';
+	if (ascii(buffer, 4) === 'RIFF' && ascii(buffer, 16).slice(8, 12) === 'WEBP') return 'webp';
+	if (ascii(buffer, 5) === '%PDF-') return 'pdf';
+	if (hasBytes(buffer, 0, [0x50, 0x4b, 0x03, 0x04])) return 'zip';
+	if (hasBytes(buffer, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return 'ole';
+	if (ascii(buffer, 4) === 'AC10') return 'dwg';
+	if (ascii(buffer, 2048).includes('SECTION')) return 'dxf';
+	const text = ascii(buffer, 2048).toLowerCase();
+	if (text.includes('<svg')) return 'svg';
+	if (hasBytes(buffer, 0, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm';
+	if (ascii(buffer, 4) === 'OggS') return 'ogg';
+	if (ascii(buffer, 3) === 'ID3' || hasBytes(buffer, 0, [0xff, 0xfb])) return 'mp3';
+	if (ascii(buffer, 4) === 'RIFF' && ascii(buffer, 16).slice(8, 12) === 'WAVE') return 'wav';
+	if (ascii(buffer, 12).slice(4, 8) === 'ftyp') return 'mp4';
+	return null;
+}
+
+function expectedSignatures(file: Express.Multer.File): FileSignature[] {
+	const extension = path.extname(file.originalname).toLowerCase();
+	const byExtension: Record<string, FileSignature[]> = {
+		'.png': ['png'],
+		'.jpg': ['jpeg'],
+		'.jpeg': ['jpeg'],
+		'.gif': ['gif'],
+		'.webp': ['webp'],
+		'.pdf': ['pdf'],
+		'.docx': ['zip'],
+		'.xlsx': ['zip'],
+		'.doc': ['ole'],
+		'.xls': ['ole'],
+		'.dwg': ['dwg'],
+		'.dxf': ['dxf'],
+		'.svg': ['svg'],
+		'.webm': ['webm'],
+		'.ogg': ['ogg'],
+		'.mp3': ['mp3'],
+		'.wav': ['wav'],
+		'.m4a': ['mp4'],
+		'.mp4': ['mp4']
+	};
+
+	const byMime: Record<string, FileSignature[]> = {
+		'image/png': ['png'],
+		'image/jpeg': ['jpeg'],
+		'image/jpg': ['jpeg'],
+		'image/gif': ['gif'],
+		'image/webp': ['webp'],
+		'image/svg+xml': ['svg'],
+		'application/pdf': ['pdf'],
+		'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['zip'],
+		'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['zip'],
+		'application/msword': ['ole'],
+		'application/vnd.ms-excel': ['ole'],
+		'application/octet-stream': ['dwg', 'dxf'],
+		'audio/webm': ['webm'],
+		'audio/ogg': ['ogg'],
+		'audio/mpeg': ['mp3'],
+		'audio/mp3': ['mp3'],
+		'audio/wav': ['wav'],
+		'audio/x-wav': ['wav'],
+		'audio/mp4': ['mp4'],
+		'audio/x-m4a': ['mp4']
+	};
+
+	const expected = [...(byExtension[extension] ?? []), ...(byMime[file.mimetype] ?? [])];
+	return [...new Set(expected)];
+}
+
+/**
+ * Reject files whose bytes do not match their claimed extension or MIME type.
+ * Multer's fileFilter only sees the client-provided metadata; this check runs
+ * after the buffer is loaded and stops a text file renamed `.png` from being
+ * published as a photo.
+ */
+export function assertFileContentType(file: Express.Multer.File): void {
+	if (!file.buffer || file.buffer.length === 0) {
+		throw new FileValidationError('The uploaded file is empty.');
+	}
+
+	const expected = expectedSignatures(file);
+	if (expected.length === 0) {
+		throw new FileValidationError(`Unsupported file type: ${file.mimetype || 'unknown'}.`);
+	}
+
+	const detected = detectSignature(file.buffer);
+	if (!detected || !expected.includes(detected)) {
+		throw new FileValidationError(
+			`File content does not match its type (${file.originalname || file.mimetype}).`
+		);
+	}
+}
+
 /**
  * The main file upload handler for general files.
  * @param file The file object from multer (Express.Multer.File).
@@ -97,6 +222,7 @@ export const uploadFile = async (
 		throw new Error('No file provided for upload.');
 	}
 
+	assertFileContentType(file);
 	const uniqueFilename = generateUniqueFilename(file.originalname);
 
 	// Always upload to GCS (both development and production)
@@ -157,6 +283,7 @@ export const uploadEntityAttachment = async (
 		throw new Error('Entity type and entity ID are required for attachment upload.');
 	}
 
+	assertFileContentType(file);
 	const uniqueFilename = generateUniqueFilename(file.originalname);
 	const destinationPath = `attachments/${entityType}/${entityId}/${uniqueFilename}`;
 
@@ -238,6 +365,7 @@ export const uploadUserAvatar = async (
 		throw new Error('File must be an image (JPG, PNG, GIF, WebP, SVG).');
 	}
 
+	assertFileContentType(file);
 	const uniqueFilename = generateUniqueFilename(file.originalname);
 	const destinationPath = `users/${userId}/avatar/${uniqueFilename}`;
 
@@ -310,6 +438,8 @@ export const uploadAudioFile = async (
 	if (!file.mimetype.startsWith('audio/')) {
 		throw new Error('File must be an audio file.');
 	}
+
+	assertFileContentType(file);
 
 	// Generate filename: <messageId>.webm
 	const fileExtension =
@@ -512,6 +642,8 @@ export const uploadChatAttachment = async (
 	if (!chatId) {
 		throw new Error('ChatId is required for chat attachment upload.');
 	}
+
+	assertFileContentType(file);
 
 	// Generate messageId if not provided
 	if (!messageId) {

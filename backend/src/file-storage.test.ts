@@ -2,7 +2,34 @@ import { describe, expect, it } from 'bun:test';
 
 process.env.GCS_BUCKET_NAME = 'test-bucket';
 
-const { extractMainBucketObjectPath } = await import('./file-storage');
+const { extractMainBucketObjectPath, assertFileContentType } = await import('./file-storage');
+
+function file(name: string, mimetype: string, buffer: Buffer): Express.Multer.File {
+	return {
+		fieldname: 'file',
+		originalname: name,
+		encoding: '7bit',
+		mimetype,
+		size: buffer.length,
+		buffer,
+		destination: '',
+		filename: '',
+		path: '',
+		stream: null as never
+	};
+}
+
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const gif = Buffer.from('GIF89a');
+const webp = Buffer.from('RIFF0000WEBP');
+const pdf = Buffer.from('%PDF-1.7\n');
+const docx = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+const dwg = Buffer.from('AC1015');
+const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01]);
+const wav = Buffer.from('RIFF0000WAVE');
+const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+const dxf = Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n');
 
 describe('extractMainBucketObjectPath', () => {
 	it('extracts paths from public URLs', () => {
@@ -40,5 +67,54 @@ describe('extractMainBucketObjectPath', () => {
 			extractMainBucketObjectPath('https://storage.googleapis.com/other-bucket/file.pdf')
 		).toBeNull();
 		expect(extractMainBucketObjectPath('https://example.com/test-bucket/file.pdf')).toBeNull();
+	});
+});
+
+describe('file content validation', () => {
+	it('accepts real signatures for the declared type', () => {
+		expect(() => assertFileContentType(file('photo.png', 'image/png', png))).not.toThrow();
+		expect(() => assertFileContentType(file('photo.jpg', 'image/jpeg', jpeg))).not.toThrow();
+		expect(() => assertFileContentType(file('photo.gif', 'image/gif', gif))).not.toThrow();
+		expect(() => assertFileContentType(file('photo.webp', 'image/webp', webp))).not.toThrow();
+		expect(() => assertFileContentType(file('quote.pdf', 'application/pdf', pdf))).not.toThrow();
+		expect(() =>
+			assertFileContentType(
+				file(
+					'contract.docx',
+					'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+					docx
+				)
+			)
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('plan.dwg', 'application/octet-stream', dwg))
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('plan.dxf', 'application/octet-stream', dxf))
+		).not.toThrow();
+		expect(() => assertFileContentType(file('logo.svg', 'image/svg+xml', svg))).not.toThrow();
+		expect(() => assertFileContentType(file('voice.webm', 'audio/webm', webm))).not.toThrow();
+		expect(() => assertFileContentType(file('voice.wav', 'audio/wav', wav))).not.toThrow();
+	});
+
+	it('rejects a text file renamed as an image', () => {
+		expect(() =>
+			assertFileContentType(file('fake.png', 'image/png', Buffer.from('MZ not really a png')))
+		).toThrow('File content does not match its type');
+	});
+
+	it('rejects a valid file when the declared type disagrees', () => {
+		expect(() => assertFileContentType(file('fake.pdf', 'application/pdf', png))).toThrow(
+			'File content does not match its type'
+		);
+	});
+
+	it('rejects unsupported extensions and empty files', () => {
+		expect(() =>
+			assertFileContentType(file('script.exe', 'application/x-msdownload', Buffer.from('MZ')))
+		).toThrow('Unsupported file type');
+		expect(() => assertFileContentType(file('empty.png', 'image/png', Buffer.alloc(0)))).toThrow(
+			'The uploaded file is empty.'
+		);
 	});
 });
