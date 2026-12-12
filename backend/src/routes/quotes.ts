@@ -19,6 +19,60 @@ const router = Router();
 
 console.log('[QUOTES] Quotes router initialized!');
 
+const QUOTE_STATUSES: readonly Quote['status'][] = [
+	'draft',
+	'submitted',
+	'under_review',
+	'accepted',
+	'rejected',
+	'expired',
+	'revised'
+];
+
+// Customer-driven status changes. Revisions and expiries are handled by their
+// own routes; a quote that reached a terminal state must not move backwards.
+const CUSTOMER_STATUS_TRANSITIONS: Record<Quote['status'], readonly Quote['status'][]> = {
+	draft: ['submitted', 'under_review', 'expired'],
+	submitted: ['under_review', 'accepted', 'rejected', 'expired'],
+	under_review: ['accepted', 'rejected', 'expired'],
+	accepted: ['accepted'],
+	rejected: [],
+	expired: [],
+	revised: []
+};
+
+export function canTransitionQuoteStatus(from: Quote['status'], to: Quote['status']): boolean {
+	return CUSTOMER_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+/** Returns undefined when absent, null when invalid, or the parsed number. */
+export function parseQuoteAmount(value: unknown): number | undefined | null {
+	if (value === undefined || value === null || value === '') return undefined;
+	const parsed = typeof value === 'number' ? value : Number(value);
+	if (!Number.isFinite(parsed) || parsed < 0) return null;
+	return parsed;
+}
+
+/** Returns undefined when absent, null when invalid, or the parsed integer. */
+export function parseQuoteValidityDays(value: unknown): number | undefined | null {
+	if (value === undefined || value === null || value === '') return undefined;
+	const parsed = typeof value === 'number' ? value : Number(value);
+	if (!Number.isInteger(parsed) || parsed < 1) return null;
+	return parsed;
+}
+
+function validityDateFromDays(days: number): string {
+	const date = new Date();
+	date.setDate(date.getDate() + days);
+	return date.toISOString();
+}
+
+function isQuotingStatus(requestType: 'work' | 'material', status: string): boolean {
+	const statuses =
+		requestType === 'work' ? ['open', 'in_discussion', 'awaiting_quotes'] : ['open', 'quoting'];
+	return statuses.includes(status);
+}
+
 // Helper function to validate user access to request
 async function validateRequestAccess(
 	requestId: string,
@@ -142,22 +196,19 @@ router.post(
 			// Get request details
 			const { request } = await validateRequestAccess(requestId, requestType, userId, userType);
 
-			const parsedValidityDays =
-				validityDays === undefined || validityDays === null || validityDays === ''
-					? 30
-					: parseInt(String(validityDays), 10);
-			if (!Number.isFinite(parsedValidityDays) || parsedValidityDays < 1) {
+			const parsedValidityDays = parseQuoteValidityDays(validityDays);
+			if (parsedValidityDays === null) {
 				return res.status(400).json({ message: 'validityDays must be a positive number.' });
 			}
-			const parsedAmount =
-				amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
-			if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount < 0)) {
+			const effectiveValidityDays = parsedValidityDays ?? 30;
+			const parsedAmount = parseQuoteAmount(amount);
+			if (parsedAmount === null) {
 				return res.status(400).json({ message: 'amount must be a non-negative number.' });
 			}
 
 			// Calculate validity date
 			const validityDate = new Date();
-			validityDate.setDate(validityDate.getDate() + parsedValidityDays);
+			validityDate.setDate(validityDate.getDate() + effectiveValidityDays);
 
 			// Process uploaded files
 			const files = [];
@@ -184,7 +235,7 @@ router.post(
 				status: 'submitted',
 				title: title.trim(),
 				currency,
-				validityDays: parsedValidityDays,
+				validityDays: effectiveValidityDays,
 				validityDate: validityDate.toISOString(),
 				files,
 				submittedAt: new Date().toISOString(),
@@ -205,19 +256,30 @@ router.post(
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
 			const currentRequest = await requestRef.findById(requestId);
 			if (currentRequest) {
-				const updatedQuotes = [...(currentRequest.quotes || []), quoteId];
-				await requestRef.update(requestId, {
-					quotes: updatedQuotes,
-					updatedAt: new Date().toISOString()
-				});
-
-				// Update request status to 'awaiting_quotes'/'quoting' if it's still 'open'
-				if (currentRequest.status === 'open') {
-					if (requestType === 'work') {
-						await requestRef.update(requestId, { status: 'awaiting_quotes' as any });
-					} else {
-						await requestRef.update(requestId, { status: 'quoting' as any });
+				// Append atomically so two simultaneous submissions cannot
+				// overwrite each other's quote ID. The predicate also closes the
+				// gap between canSubmitQuote() and this write.
+				const appended = await requestRef.updateIf(
+					requestId,
+					(current) => isQuotingStatus(requestType, current.status),
+					{
+						quotes: FieldValue.arrayUnion(quoteId) as unknown as string[],
+						updatedAt: new Date().toISOString()
 					}
+				);
+				if (!appended.updated) {
+					await quotesDB.delete(quoteId);
+					return res
+						.status(409)
+						.json({ message: 'This request is no longer accepting new quotes.' });
+				}
+
+				// Move a still-open request into its sourcing state.
+				if (currentRequest.status === 'open') {
+					const nextStatus = requestType === 'work' ? 'awaiting_quotes' : 'quoting';
+					await requestRef.updateIf(requestId, (current) => current.status === 'open', {
+						status: nextStatus as WorkRequest['status'] & MaterialRequest['status']
+					});
 				}
 			}
 
@@ -402,26 +464,100 @@ router.put(
 				return res.status(403).json({ message: 'You can only update your own quotes' });
 			}
 
-			// Check if quote can be updated
-			if (existingQuote.status === 'accepted' || existingQuote.status === 'expired') {
-				return res.status(400).json({ message: 'Cannot update accepted or expired quotes' });
+			// Status and lifecycle fields belong to the dedicated status/revision
+			// routes. In particular, a provider must never be able to accept its
+			// own quote by spreading it into a generic update.
+			const protectedFields = [
+				'id',
+				'requestId',
+				'requestType',
+				'expertSupplierId',
+				'customerId',
+				'submittedAt',
+				'version',
+				'parentQuoteId',
+				'status',
+				'chatId',
+				'messageId',
+				'files'
+			];
+			const attemptedProtectedField = protectedFields.find((field) =>
+				Object.prototype.hasOwnProperty.call(req.body ?? {}, field)
+			);
+			if (attemptedProtectedField) {
+				return res
+					.status(400)
+					.json({ message: `${attemptedProtectedField} cannot be updated here.` });
 			}
 
-			// Update quote
-			const updateData = {
-				...req.body,
+			// Only live, editable quotes can be changed. Terminal quotes must go
+			// through the revision flow (which creates a new quote record).
+			if (!['draft', 'submitted', 'under_review'].includes(existingQuote.status)) {
+				return res
+					.status(400)
+					.json({ message: 'This quote can no longer be edited. Submit a revision instead.' });
+			}
+
+			const { canSubmit, reason } = await canSubmitQuote(
+				existingQuote.requestId,
+				existingQuote.requestType,
+				userId,
+				userType
+			);
+			if (!canSubmit) {
+				return res.status(400).json({ message: reason || 'This request is not accepting quotes.' });
+			}
+
+			const updateData: Partial<Quote> = {
 				updatedAt: new Date().toISOString()
 			};
 
-			// Remove fields that shouldn't be updated
-			delete updateData.id;
-			delete updateData.requestId;
-			delete updateData.requestType;
-			delete updateData.expertSupplierId;
-			delete updateData.customerId;
-			delete updateData.submittedAt;
-			delete updateData.version;
-			delete updateData.parentQuoteId;
+			if (Object.prototype.hasOwnProperty.call(req.body, 'title')) {
+				const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+				if (!title) {
+					return res.status(400).json({ message: 'title must be a non-empty string.' });
+				}
+				updateData.title = title;
+			}
+
+			if (Object.prototype.hasOwnProperty.call(req.body, 'description')) {
+				updateData.description =
+					typeof req.body.description === 'string' ? req.body.description.trim() : '';
+			}
+
+			if (Object.prototype.hasOwnProperty.call(req.body, 'amount')) {
+				const parsedAmount = parseQuoteAmount(req.body.amount);
+				if (parsedAmount === null) {
+					return res.status(400).json({ message: 'amount must be a non-negative number.' });
+				}
+				if (parsedAmount !== undefined) updateData.amount = parsedAmount;
+			}
+
+			if (Object.prototype.hasOwnProperty.call(req.body, 'currency')) {
+				const currency = typeof req.body.currency === 'string' ? req.body.currency.trim() : '';
+				if (!currency) {
+					return res.status(400).json({ message: 'currency must be a non-empty string.' });
+				}
+				updateData.currency = currency;
+			}
+
+			if (Object.prototype.hasOwnProperty.call(req.body, 'validityDays')) {
+				const validityDays = parseQuoteValidityDays(req.body.validityDays);
+				if (validityDays === null || validityDays === undefined) {
+					return res.status(400).json({ message: 'validityDays must be a positive integer.' });
+				}
+				updateData.validityDays = validityDays;
+				updateData.validityDate = validityDateFromDays(validityDays);
+			}
+
+			if (Object.prototype.hasOwnProperty.call(req.body, 'additionalTerms')) {
+				updateData.additionalTerms =
+					typeof req.body.additionalTerms === 'string' ? req.body.additionalTerms.trim() : '';
+			}
+
+			if (Object.keys(updateData).length === 1) {
+				return res.status(400).json({ message: 'No editable fields were provided.' });
+			}
 
 			await quotesDB.update(quoteId, updateData);
 
@@ -448,7 +584,6 @@ router.put(
 			const { quoteId } = req.params;
 			const { status } = req.body;
 			const userId = req.user!.id;
-			const userType = req.user!.userType;
 
 			// Validate status
 			const validStatuses = [
@@ -462,6 +597,7 @@ router.put(
 			if (!validStatuses.includes(status)) {
 				return res.status(400).json({ message: 'Invalid status' });
 			}
+			const nextStatus = status as Quote['status'];
 
 			// Get existing quote
 			const existingQuote = await quotesDB.findById(quoteId);
@@ -469,12 +605,9 @@ router.put(
 				return res.status(404).json({ message: 'Quote not found' });
 			}
 
-			// Check permissions
-			const canUpdateStatus =
-				existingQuote.customerId === userId || // Customer can update status
-				(existingQuote.expertSupplierId === userId && status === 'revised'); // Expert/Supplier can only revise
-
-			if (!canUpdateStatus) {
+			// Only the customer owns quote decisions. Providers can revise their
+			// own quote through the revision endpoint, not by setting a status.
+			if (existingQuote.customerId !== userId) {
 				return res
 					.status(403)
 					.json({ message: 'You do not have permission to update this quote status' });
@@ -483,99 +616,142 @@ router.put(
 			// A retry of the same acceptance should be allowed to finish the
 			// follow-up writes (reject siblings, contract request) if a previous
 			// attempt failed midway.
-			const isAcceptRetry = status === 'accepted' && existingQuote.status === 'accepted';
+			const isAcceptRetry = nextStatus === 'accepted' && existingQuote.status === 'accepted';
 
-			if (status === 'accepted' || status === 'rejected') {
-				const requestRef =
-					existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-				const request = await requestRef.findById(existingQuote.requestId);
-				if (!request) {
-					return res.status(404).json({ message: 'Linked request not found' });
+			if (nextStatus === existingQuote.status && !isAcceptRetry) {
+				return res.json({
+					message: 'Quote status updated successfully',
+					status: nextStatus
+				});
+			}
+
+			if (!isAcceptRetry && !canTransitionQuoteStatus(existingQuote.status, nextStatus)) {
+				return res.status(400).json({
+					message: `A quote with status ${existingQuote.status} cannot be changed to ${nextStatus}.`
+				});
+			}
+
+			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
+			const request = await requestRef.findById(existingQuote.requestId);
+			if (!request) {
+				return res.status(404).json({ message: 'Linked request not found' });
+			}
+
+			const terminalStatuses = ['cancelled', 'completed', 'closed', 'expired'];
+			if (terminalStatuses.includes(request.status) && !isAcceptRetry) {
+				return res.status(400).json({
+					message: `Cannot change a quote on a request in '${request.status}' status.`
+				});
+			}
+
+			// Once the request is contracted, only the accepted quote can be
+			// touched (and only as an idempotent retry). Sibling quotes must not
+			// be resurrected into the live quote list.
+			if (request.status === 'contracted' && nextStatus !== 'accepted') {
+				return res.status(400).json({
+					message: 'This request is already contracted, so other quote statuses are locked.'
+				});
+			}
+
+			if (nextStatus === 'accepted' && !isAcceptRetry) {
+				if (!isQuotingStatus(existingQuote.requestType, request.status)) {
+					return res.status(409).json({
+						message: 'This request is no longer accepting quote acceptance.'
+					});
 				}
-
-				const terminalStatuses = ['cancelled', 'completed', 'closed', 'expired'];
-				if (terminalStatuses.includes(request.status) && !isAcceptRetry) {
+				if (!['submitted', 'under_review'].includes(existingQuote.status)) {
 					return res.status(400).json({
-						message: `Cannot change a quote on a request in '${request.status}' status.`
+						message: 'Only submitted quotes can be accepted.'
 					});
 				}
 
-				if (status === 'accepted' && !isAcceptRetry) {
-					const sourcingStatuses =
+				// Do not contract the request for a provider while an active
+				// contract with another provider exists: the accepted provider
+				// would then be blocked by the duplicate-contract check.
+				const activeContract = (await contractsDB.getAll()).find((contract) => {
+					const linkedRequestId =
 						existingQuote.requestType === 'work'
-							? ['open', 'in_discussion', 'awaiting_quotes']
-							: ['open', 'quoting'];
-					if (!sourcingStatuses.includes(request.status)) {
-						return res.status(400).json({
-							message: 'This request is no longer accepting quote acceptance.'
-						});
-					}
-					if (!['submitted', 'under_review'].includes(existingQuote.status)) {
-						return res.status(400).json({
-							message: 'Only submitted quotes can be accepted.'
-						});
-					}
-
-					// Do not contract the request for a provider while an active
-					// contract with another provider exists: the accepted provider
-					// would then be blocked by the duplicate-contract check.
-					const activeContract = (await contractsDB.getAll()).find((contract) => {
-						const linkedRequestId =
-							existingQuote.requestType === 'work'
-								? contract.workRequestId
-								: contract.materialRequestId;
-						return (
-							linkedRequestId === existingQuote.requestId &&
-							!['cancelled', 'terminated'].includes(contract.status)
-						);
+							? contract.workRequestId
+							: contract.materialRequestId;
+					return (
+						linkedRequestId === existingQuote.requestId &&
+						!['cancelled', 'terminated'].includes(contract.status)
+					);
+				});
+				if (activeContract && activeContract.expertSupplierId !== existingQuote.expertSupplierId) {
+					return res.status(400).json({
+						message:
+							'An active contract already exists with a different provider. Resolve it before accepting this quote.'
 					});
-					if (
-						activeContract &&
-						activeContract.expertSupplierId !== existingQuote.expertSupplierId
-					) {
-						return res.status(400).json({
-							message:
-								'An active contract already exists with a different provider. Resolve it before accepting this quote.'
-						});
-					}
-				}
-
-				if (status === 'rejected' && existingQuote.status === 'accepted') {
-					return res.status(400).json({ message: 'An accepted quote cannot be rejected.' });
 				}
 			}
 
-			// Update quote status
-			await quotesDB.update(quoteId, {
-				status,
-				updatedAt: new Date().toISOString()
-			});
+			if (nextStatus === 'rejected' && existingQuote.status === 'accepted') {
+				return res.status(400).json({ message: 'An accepted quote cannot be rejected.' });
+			}
 
-			// If quote is accepted, reject all other quotes for the same request
-			if (status === 'accepted') {
-				const allQuotes = await quotesDB.getAll();
-				const otherQuotes = allQuotes.filter(
-					(quote) =>
-						quote.requestId === existingQuote.requestId &&
-						quote.requestType === existingQuote.requestType &&
-						quote.id !== quoteId
-				);
+			let quoteAccepted = false;
 
-				// Update all other quotes to rejected status
-				for (const quote of otherQuotes) {
-					await quotesDB.update(quote.id, {
-						status: 'rejected',
+			try {
+				if (nextStatus === 'accepted') {
+					// Atomically move the request out of its sourcing state. Only
+					// one concurrent acceptance can win this compare-and-set, so
+					// two accepts can no longer reject each other's winner.
+					if (!isAcceptRetry) {
+						const transition = await requestRef.updateIf(
+							existingQuote.requestId,
+							(current) => isQuotingStatus(existingQuote.requestType, current.status),
+							{
+								status: 'contracted',
+								updatedAt: new Date().toISOString()
+							}
+						);
+						if (!transition.updated) {
+							return res.status(409).json({
+								message: 'Another quote was accepted for this request. Refresh the quote list.'
+							});
+						}
+					}
+
+					await quotesDB.update(quoteId, {
+						status: 'accepted',
+						updatedAt: new Date().toISOString()
+					});
+					quoteAccepted = true;
+
+					// Reject all other quotes for the same request.
+					const allQuotes = await quotesDB.getAll();
+					const otherQuotes = allQuotes.filter(
+						(quote) =>
+							quote.requestId === existingQuote.requestId &&
+							quote.requestType === existingQuote.requestType &&
+							quote.id !== quoteId
+					);
+					for (const quote of otherQuotes) {
+						await quotesDB.update(quote.id, {
+							status: 'rejected',
+							updatedAt: new Date().toISOString()
+						});
+					}
+				} else {
+					await quotesDB.update(quoteId, {
+						status: nextStatus,
 						updatedAt: new Date().toISOString()
 					});
 				}
-
-				// Update request status to contracted
-				const requestRef =
-					existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-				await requestRef.update(existingQuote.requestId, {
-					status: 'contracted',
-					updatedAt: new Date().toISOString()
-				});
+			} catch (error) {
+				// If the request was moved to contracted but the winning quote
+				// could not be written, restore the sourcing state so the
+				// customer can retry instead of being stuck with a phantom
+				// contracted request.
+				if (nextStatus === 'accepted' && !isAcceptRetry && !quoteAccepted) {
+					await requestRef.updateIf(
+						existingQuote.requestId,
+						(current) => current.status === 'contracted',
+						{ status: request.status as WorkRequest['status'] & MaterialRequest['status'] }
+					);
+				}
+				throw error;
 			}
 
 			// Create system message for status update if there's a chat
@@ -646,6 +822,7 @@ router.post(
 		try {
 			const { quoteId } = req.params;
 			const userId = req.user!.id;
+			const userType = req.user!.userType;
 
 			// Get existing quote
 			const existingQuote = await quotesDB.findById(quoteId);
@@ -658,9 +835,35 @@ router.post(
 				return res.status(403).json({ message: 'You can only revise your own quotes' });
 			}
 
-			// Check if quote can be revised
-			if (existingQuote.status === 'accepted' || existingQuote.status === 'expired') {
-				return res.status(400).json({ message: 'Cannot revise accepted or expired quotes' });
+			// Accepted, expired, and superseded quotes are terminal. Rejected
+			// quotes may be resubmitted only while the request is still sourcing.
+			if (['accepted', 'expired', 'revised'].includes(existingQuote.status)) {
+				return res
+					.status(400)
+					.json({ message: 'Cannot revise accepted, expired, or already-revised quotes' });
+			}
+
+			// The revision must obey the same request-state rules as a new
+			// quote; otherwise a losing provider can resurrect a quote after the
+			// request has been contracted.
+			const { canSubmit, reason } = await canSubmitQuote(
+				existingQuote.requestId,
+				existingQuote.requestType,
+				userId,
+				userType
+			);
+			if (!canSubmit) {
+				return res.status(400).json({ message: reason || 'This request is not accepting quotes.' });
+			}
+
+			// Validate editable fields before writing anything.
+			const parsedAmount = parseQuoteAmount(req.body.amount);
+			if (parsedAmount === null) {
+				return res.status(400).json({ message: 'amount must be a non-negative number.' });
+			}
+			const parsedValidityDays = parseQuoteValidityDays(req.body.validityDays);
+			if (parsedValidityDays === null) {
+				return res.status(400).json({ message: 'validityDays must be a positive integer.' });
 			}
 
 			// Process uploaded files
@@ -677,7 +880,8 @@ router.post(
 				}
 			}
 
-			// Create new quote revision
+			// Create new quote revision. Optional fields are assigned only when
+			// defined; Firestore rejects documents containing `undefined`.
 			const newQuoteId = uuidv4();
 			const revisionQuote: Quote = {
 				id: newQuoteId,
@@ -686,44 +890,81 @@ router.post(
 				expertSupplierId: existingQuote.expertSupplierId,
 				customerId: existingQuote.customerId,
 				status: 'submitted',
-				title: req.body.title || existingQuote.title,
-				description: req.body.description || existingQuote.description,
-				amount: req.body.amount ? parseFloat(req.body.amount) : existingQuote.amount,
-				currency: req.body.currency || existingQuote.currency,
-				validityDays: req.body.validityDays
-					? parseInt(req.body.validityDays)
-					: existingQuote.validityDays,
-				validityDate: req.body.validityDays
-					? new Date(
-							Date.now() + parseInt(req.body.validityDays) * 24 * 60 * 60 * 1000
-						).toISOString()
-					: existingQuote.validityDate,
-				additionalTerms: req.body.additionalTerms || existingQuote.additionalTerms,
-				files: files.length > 0 ? files : existingQuote.files,
+				title: (typeof req.body.title === 'string' && req.body.title.trim()) || existingQuote.title,
+				currency:
+					(typeof req.body.currency === 'string' && req.body.currency.trim()) ||
+					existingQuote.currency ||
+					'INR',
+				files: files.length > 0 ? files : (existingQuote.files ?? []),
 				submittedAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString(),
-				version: existingQuote.version + 1,
+				version: (existingQuote.version ?? 0) + 1,
 				parentQuoteId: quoteId
 			};
+
+			if (typeof req.body.description === 'string') {
+				const description = req.body.description.trim();
+				if (description) revisionQuote.description = description;
+			} else if (existingQuote.description) {
+				revisionQuote.description = existingQuote.description;
+			}
+
+			if (parsedAmount !== undefined) {
+				revisionQuote.amount = parsedAmount;
+			} else if (existingQuote.amount !== undefined) {
+				revisionQuote.amount = existingQuote.amount;
+			}
+
+			if (parsedValidityDays !== undefined) {
+				revisionQuote.validityDays = parsedValidityDays;
+				revisionQuote.validityDate = validityDateFromDays(parsedValidityDays);
+			} else {
+				if (existingQuote.validityDays !== undefined) {
+					revisionQuote.validityDays = existingQuote.validityDays;
+				}
+				if (existingQuote.validityDate !== undefined) {
+					revisionQuote.validityDate = existingQuote.validityDate;
+				}
+			}
+
+			if (typeof req.body.additionalTerms === 'string') {
+				revisionQuote.additionalTerms = req.body.additionalTerms.trim();
+			} else if (existingQuote.additionalTerms !== undefined) {
+				revisionQuote.additionalTerms = existingQuote.additionalTerms;
+			}
 
 			// Save new quote revision
 			await quotesDB.create(revisionQuote);
 
-			// Update original quote status to revised
-			await quotesDB.update(quoteId, {
-				status: 'revised',
-				updatedAt: new Date().toISOString()
-			});
-
-			// Add new quote ID to request's quotes array
+			// Append atomically and only while the request is still sourcing.
 			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			const currentRequest = await requestRef.findById(existingQuote.requestId);
-			if (currentRequest) {
-				const updatedQuotes = [...(currentRequest.quotes || []), newQuoteId];
-				await requestRef.update(existingQuote.requestId, {
-					quotes: updatedQuotes,
+			const appended = await requestRef.updateIf(
+				existingQuote.requestId,
+				(current) => isQuotingStatus(existingQuote.requestType, current.status),
+				{
+					quotes: FieldValue.arrayUnion(newQuoteId) as unknown as string[],
+					updatedAt: new Date().toISOString()
+				}
+			);
+			if (!appended.updated) {
+				await quotesDB.delete(newQuoteId);
+				return res.status(409).json({ message: 'This request is no longer accepting revisions.' });
+			}
+
+			try {
+				// Update original quote status to revised
+				await quotesDB.update(quoteId, {
+					status: 'revised',
 					updatedAt: new Date().toISOString()
 				});
+			} catch (error) {
+				// Keep the request's quote list consistent if the original could
+				// not be marked revised.
+				await quotesDB.delete(newQuoteId);
+				await requestRef.updateIf(existingQuote.requestId, () => true, {
+					quotes: FieldValue.arrayRemove(newQuoteId) as unknown as string[]
+				});
+				throw error;
 			}
 
 			res.status(201).json({
@@ -832,9 +1073,19 @@ router.post(
 			// Get request details
 			const { request } = await validateRequestAccess(requestId, requestType, userId, userType);
 
+			const parsedValidityDays = parseQuoteValidityDays(validityDays);
+			if (parsedValidityDays === null) {
+				return res.status(400).json({ message: 'validityDays must be a positive integer.' });
+			}
+			const effectiveValidityDays = parsedValidityDays ?? 30;
+			const parsedAmount = parseQuoteAmount(amount);
+			if (parsedAmount === null) {
+				return res.status(400).json({ message: 'amount must be a non-negative number.' });
+			}
+
 			// Calculate validity date
 			const validityDate = new Date();
-			validityDate.setDate(validityDate.getDate() + parseInt(validityDays));
+			validityDate.setDate(validityDate.getDate() + effectiveValidityDays);
 
 			// Process uploaded files
 			const files = [];
@@ -861,7 +1112,7 @@ router.post(
 				status: 'submitted',
 				title: title.trim(),
 				currency,
-				validityDays: parseInt(validityDays),
+				validityDays: effectiveValidityDays,
 				validityDate: validityDate.toISOString(),
 				files,
 				submittedAt: new Date().toISOString(),
@@ -872,8 +1123,6 @@ router.post(
 			};
 			const trimmedDescription = typeof description === 'string' ? description.trim() : '';
 			if (trimmedDescription) quote.description = trimmedDescription;
-			const parsedAmount =
-				amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
 			if (parsedAmount !== undefined) quote.amount = parsedAmount;
 			const trimmedTerms = typeof additionalTerms === 'string' ? additionalTerms.trim() : '';
 			if (trimmedTerms) quote.additionalTerms = trimmedTerms;
@@ -885,19 +1134,30 @@ router.post(
 			const requestRef = requestType === 'work' ? workRequestsDB : materialRequestsDB;
 			const currentRequest = await requestRef.findById(requestId);
 			if (currentRequest) {
-				const updatedQuotes = [...(currentRequest.quotes || []), quoteId];
-				await requestRef.update(requestId, {
-					quotes: updatedQuotes,
-					updatedAt: new Date().toISOString()
-				});
-
-				// Update request status to 'awaiting_quotes'/'quoting' if it's still 'open'
-				if (currentRequest.status === 'open') {
-					if (requestType === 'work') {
-						await requestRef.update(requestId, { status: 'awaiting_quotes' as any });
-					} else {
-						await requestRef.update(requestId, { status: 'quoting' as any });
+				// Append atomically so two simultaneous submissions cannot
+				// overwrite each other's quote ID. The predicate also closes the
+				// gap between canSubmitQuote() and this write.
+				const appended = await requestRef.updateIf(
+					requestId,
+					(current) => isQuotingStatus(requestType, current.status),
+					{
+						quotes: FieldValue.arrayUnion(quoteId) as unknown as string[],
+						updatedAt: new Date().toISOString()
 					}
+				);
+				if (!appended.updated) {
+					await quotesDB.delete(quoteId);
+					return res
+						.status(409)
+						.json({ message: 'This request is no longer accepting new quotes.' });
+				}
+
+				// Move a still-open request into its sourcing state.
+				if (currentRequest.status === 'open') {
+					const nextStatus = requestType === 'work' ? 'awaiting_quotes' : 'quoting';
+					await requestRef.updateIf(requestId, (current) => current.status === 'open', {
+						status: nextStatus as WorkRequest['status'] & MaterialRequest['status']
+					});
 				}
 			}
 
