@@ -127,6 +127,23 @@
 						key
 							.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
 							.replace(/^./, (character) => character.toUpperCase());
+					const readableValue = (value: unknown): string => {
+						if (typeof value === 'string') return value.trim();
+						if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+						if (Array.isArray(value)) {
+							return value.map(readableValue).filter(Boolean).join(', ');
+						}
+						if (value && typeof value === 'object') {
+							return Object.entries(value as Record<string, unknown>)
+								.map(([key, entry]) => {
+									const text = readableValue(entry);
+									return text ? `${humanize(key)}: ${text}` : '';
+								})
+								.filter(Boolean)
+								.join('; ');
+						}
+						return '';
+					};
 					const lines = Object.entries(values)
 						.filter(([key, value]) => {
 							if (value === null || value === undefined) return false;
@@ -134,8 +151,8 @@
 							return !(key === 'paymentTerms' && typeof value === 'string' && value.trim());
 						})
 						.map(([key, value]) => {
-							const text = typeof value === 'string' ? value.trim() : JSON.stringify(value);
-							if (!text || text === '{}' || text === '[]') return '';
+							const text = readableValue(value);
+							if (!text) return '';
 							if (key === 'deliveryTime') return `Delivery: ${text}`;
 							if (key === 'warranty') return `Warranty: ${text}`;
 							if (key === 'notes') return `Notes: ${text}`;

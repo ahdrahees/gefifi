@@ -7,6 +7,7 @@ describe('coarseLocation', () => {
 		expect(coarseLocation('Koramangala, New Delhi')).toBe('New Delhi');
 		expect(coarseLocation('Koramangala, HSR Layout')).toBe('HSR Layout');
 		expect(coarseLocation('Whitefield, Bengaluru, India')).toBe('Bengaluru');
+		expect(coarseLocation('Koramangala, India')).toBe('');
 		expect(coarseLocation('12 Main St, Koramangala, Bengaluru')).toBe('');
 	});
 

@@ -20,10 +20,9 @@ export function coarseLocation(value: string | undefined): string {
 
 	// A trailing country is safe to ignore: "Whitefield, Bengaluru, India".
 	const country = parts[parts.length - 1]?.toLowerCase();
-	const withoutCountry =
-		parts.length === 3 && ['india', 'in', 'bharat'].includes(country)
-			? parts.slice(0, 2)
-			: parts;
+	const withoutCountry = ['india', 'in', 'bharat'].includes(country)
+		? parts.slice(0, -1)
+		: parts;
 
 	// A third non-country segment is usually a building, society, or landmark
 	// rather than a verified city. Only the two-part locality form is safe.

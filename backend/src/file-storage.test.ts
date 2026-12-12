@@ -161,6 +161,35 @@ describe('file content validation', () => {
 				file('logo.svg', 'image/svg+xml', Buffer.from('<svg>' + '<a'.repeat(64000)))
 			)
 		).toThrow();
+		expect(() =>
+			assertFileContentType(
+				file(
+					'logo.svg',
+					'image/svg+xml',
+					Buffer.from(
+						'<svg><svg:script xmlns:svg="http://www.w3.org/2000/svg">alert(1)</svg:script></svg>'
+					)
+				)
+			)
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
+		expect(() =>
+			assertFileContentType(
+				file(
+					'logo.svg',
+					'image/svg+xml',
+					Buffer.from('<svg><a xl:href="javascript:alert(1)" xmlns:xl="http://www.w3.org/1999/xlink"></a></svg>')
+				)
+			)
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
+		expect(() =>
+			assertFileContentType(
+				file(
+					'logo.svg',
+					'image/svg+xml',
+					Buffer.from('<svg><a href="JavaScript:alert(1)"></a></svg>')
+				)
+			)
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
 	});
 
 	it('classifies AVIF files whose major brand is the generic HEIF brand', () => {

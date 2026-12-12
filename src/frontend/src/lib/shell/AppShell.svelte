@@ -86,8 +86,8 @@
 			if (token !== restoreToken || !mainElement || historyKey() !== key) return;
 			mainElement.scrollTo({ top });
 			const maxTop = Math.max(0, mainElement.scrollHeight - mainElement.clientHeight);
-			// Wait up to ten seconds for lazy content to make the target reachable.
-			if (top > maxTop && attempts < 100) {
+			// Wait up to five seconds for lazy content to make the target reachable.
+			if (top > maxTop && attempts < 50) {
 				attempts += 1;
 				restoreTimer = setTimeout(() => {
 					if (token === restoreToken) restoreFrame = requestAnimationFrame(run);
@@ -109,10 +109,12 @@
 		};
 		window.addEventListener('wheel', takeControl, { passive: true });
 		window.addEventListener('touchstart', takeControl, { passive: true });
+		window.addEventListener('pointerdown', takeControl, { passive: true });
 		window.addEventListener('keydown', onKeydown);
 		return () => {
 			window.removeEventListener('wheel', takeControl);
 			window.removeEventListener('touchstart', takeControl);
+			window.removeEventListener('pointerdown', takeControl);
 			window.removeEventListener('keydown', onKeydown);
 		};
 	});

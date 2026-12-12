@@ -444,6 +444,7 @@
 				)
 		)
 	);
+	let bypassUnsavedGuard = false;
 	const hasUnsavedChanges = $derived(
 		(hasWorkContent && !createdIds.work) ||
 			(hasMaterialContent && !createdIds.material)
@@ -455,7 +456,7 @@
 	}
 
 	beforeNavigate((navigation) => {
-		if (!hasUnsavedChanges) return;
+		if (bypassUnsavedGuard || !hasUnsavedChanges) return;
 		// The window handler covers full-page unloads.
 		if (navigation.type === 'leave') return;
 		const to = navigation.to?.url;
@@ -733,7 +734,13 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				await goto(resolve(completedHref as '/'));
+				// The approval was completed elsewhere; the draft is not unsaved work.
+				bypassUnsavedGuard = true;
+				try {
+					await goto(resolve(completedHref as '/'));
+				} finally {
+					bypassUnsavedGuard = false;
+				}
 				return;
 			}
 
@@ -800,7 +807,13 @@
 		try {
 			const completedHref = await claimHandoff();
 			if (completedHref) {
-				await goto(resolve(completedHref as '/'));
+				// The approval was completed elsewhere; the draft is not unsaved work.
+				bypassUnsavedGuard = true;
+				try {
+					await goto(resolve(completedHref as '/'));
+				} finally {
+					bypassUnsavedGuard = false;
+				}
 				return;
 			}
 

@@ -289,7 +289,7 @@ function findTagEnd(text: string, start: number): number {
 }
 
 const UNSAFE_SVG_ELEMENTS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed']);
-const URL_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'style']);
+const URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'style']);
 
 /** Linear scan of one tag; avoids regex backtracking on malformed input. */
 function isUnsafeSvgTag(tag: string): boolean {
@@ -297,7 +297,11 @@ function isUnsafeSvgTag(tag: string): boolean {
 	if (lower.startsWith('<!entity')) return true;
 
 	const nameMatch = /^<\s*\/?\s*([a-z][a-z0-9:-]*)/i.exec(tag);
-	if (nameMatch && UNSAFE_SVG_ELEMENTS.has(nameMatch[1].toLowerCase())) return true;
+	if (nameMatch) {
+		const qualified = nameMatch[1].toLowerCase();
+		const localName = qualified.slice(qualified.lastIndexOf(':') + 1);
+		if (UNSAFE_SVG_ELEMENTS.has(localName)) return true;
+	}
 
 	let index = 1;
 	while (index < tag.length && /[a-z0-9:-]/i.test(tag[index])) index += 1;
@@ -329,9 +333,12 @@ function isUnsafeSvgTag(tag: string): boolean {
 			}
 		}
 
-		if (name.startsWith('on') && name.length > 2) return true;
-		if (URL_ATTRIBUTES.has(name)) {
-			const decoded = decodeSvgAttributeValue(value).replace(/[\u0000-\u0020]+/g, '');
+		const localName = name.slice(name.lastIndexOf(':') + 1);
+		if (localName.startsWith('on') && localName.length > 2) return true;
+		if (URL_ATTRIBUTES.has(localName)) {
+			const decoded = decodeSvgAttributeValue(value)
+				.toLowerCase()
+				.replace(/[\u0000-\u0020]+/g, '');
 			if (decoded.includes('javascript:') || decoded.includes('data:text/html')) return true;
 		}
 	}
