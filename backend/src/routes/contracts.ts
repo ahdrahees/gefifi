@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { FirestoreCollection } from '../data';
+import { FirestoreCollection, getFirestoreClient } from '../data';
 import { agentApprovalsDB, quotesDB } from '../data';
 import {
 	Contract,
@@ -7,13 +7,13 @@ import {
 	Attachment,
 	User,
 	WorkRequest,
-	MaterialRequest
+	MaterialRequest,
+	Quote
 } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { uploadEntityAttachment } from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
 import { attachmentUpload } from './shared/middleware';
-import { acquireKeyLock } from './shared/keyed-lock';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -340,110 +340,134 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 			});
 		}
 
-		// Serialize the active-contract check and the create. Without this,
-		// two simultaneous drafts both pass the check and create duplicates.
-		const release = await acquireKeyLock(`contract:${requestType}:${requestId}`);
-		let createdContract: Contract;
-		try {
-			// A retried agent approval must return the already-created draft,
-			// including when two tabs retry at the same time.
-			if (approvalId) {
-				const existingByApproval = (await contractsDB.getAll()).find(
-					(contract) => contract.approvalId === approvalId
-				);
-				if (existingByApproval) {
-					return res.status(200).json(existingByApproval);
-				}
-			}
+		const now = new Date().toISOString();
+		const contractId = approvalId || crypto.randomUUID();
 
-			// Check for existing active contracts
-			const allContracts = await contractsDB.getAll();
-			const existingActiveContract = allContracts.find((contract: any) => {
-				const isForSameRequest =
-					(requestType === 'work' && contract.workRequestId === requestId) ||
-					(requestType === 'material' && contract.materialRequestId === requestId);
-				const isActive = !['cancelled', 'terminated'].includes(contract.status);
-				return isForSameRequest && isActive;
-			});
+		// Construct contract object with all fields
+		const newContract: Partial<Contract> = {
+			id: contractId,
+			customerId,
+			expertSupplierId,
+			workDetails,
+			agreementSummary,
+			contractDate: contractDate || now,
+			customerSigned: false,
+			expertSupplierSigned: false,
+			requestType: requestType,
+			contractType: contractType,
+			status: 'draft',
+			createdAt: now,
+			updatedAt: now
+		};
 
-			if (existingActiveContract) {
-				return res.status(409).json({
-					message: `An active contract already exists for this ${requestType} request. Contract ID: ${existingActiveContract.id}`
-				});
-			}
-			const now = new Date().toISOString();
-			const contractId = approvalId || crypto.randomUUID();
+		// Add optional financial fields if provided
+		if (totalAmount !== undefined) newContract.totalAmount = totalAmount;
+		if (paymentTerms) newContract.paymentTerms = paymentTerms;
+		if (advanceAmount !== undefined) newContract.advanceAmount = advanceAmount;
 
-			const initialCustomerSigned = false;
-			const initialExpertSupplierSigned = false;
-			const initialStatus: Contract['status'] = 'draft';
+		// Add optional timeline fields if provided
+		if (startDate) newContract.startDate = startDate;
+		if (expectedCompletionDate) newContract.expectedCompletionDate = expectedCompletionDate;
 
-			// Construct contract object with all fields
-			const newContract: Partial<Contract> = {
-				id: contractId,
-				customerId,
-				expertSupplierId,
-				workDetails,
-				agreementSummary,
-				contractDate: contractDate || now,
-				customerSigned: initialCustomerSigned,
-				expertSupplierSigned: initialExpertSupplierSigned,
-				requestType: requestType,
-				contractType: contractType,
-				status: initialStatus,
-				createdAt: now,
-				updatedAt: now
-			};
+		// Add optional legal fields if provided
+		if (termsAndConditions) newContract.termsAndConditions = termsAndConditions;
+		if (warrantyPeriod) newContract.warrantyPeriod = warrantyPeriod;
+		if (cancellationPolicy) newContract.cancellationPolicy = cancellationPolicy;
 
-			// Add optional financial fields if provided
-			if (totalAmount !== undefined) newContract.totalAmount = totalAmount;
-			if (paymentTerms) newContract.paymentTerms = paymentTerms;
-			if (advanceAmount !== undefined) newContract.advanceAmount = advanceAmount;
+		if (workRequestId) newContract.workRequestId = workRequestId;
+		if (materialRequestId) newContract.materialRequestId = materialRequestId;
+		if (approvalId) newContract.approvalId = approvalId;
 
-			// Add optional timeline fields if provided
-			if (startDate) newContract.startDate = startDate;
-			if (expectedCompletionDate) newContract.expectedCompletionDate = expectedCompletionDate;
-
-			// Add optional legal fields if provided
-			if (termsAndConditions) newContract.termsAndConditions = termsAndConditions;
-			if (warrantyPeriod) newContract.warrantyPeriod = warrantyPeriod;
-			if (cancellationPolicy) newContract.cancellationPolicy = cancellationPolicy;
-
-			if (workRequestId) newContract.workRequestId = workRequestId;
-			if (materialRequestId) newContract.materialRequestId = materialRequestId;
-			if (approvalId) newContract.approvalId = approvalId;
-
-			console.log(
-				'[POST /api/contracts] Attempting to create contract with data:',
-				JSON.stringify(newContract, null, 2)
-			);
-			if (approvalId) {
-				const result = await contractsDB.createIfAbsent(newContract as Contract);
-				if (!result.created) {
-					return res.status(200).json(result.item);
-				}
-				createdContract = result.item;
-			} else {
-				createdContract = await contractsDB.create(newContract as Contract);
-			}
-		} finally {
-			release();
-		}
 		console.log(
-			'[POST /api/contracts] Successfully created contract in DB, ID:',
-			createdContract.id
+			'[POST /api/contracts] Attempting to create contract with data:',
+			JSON.stringify(newContract, null, 2)
 		);
+
+		// The active-contract check and create must share one datastore
+		// transaction. An in-process lock is not enough when Cloud Run scales
+		// to more than one instance.
+		let createdContract: Contract | null = null;
+		let approvalRetry: Contract | null = null;
+		let activeConflict: Contract | null = null;
+		let providerMismatch = false;
+		const requestCollection = requestType === 'work' ? workRequestsDB : materialRequestsDB;
+
+		await getFirestoreClient().runTransaction(async (transaction) => {
+			const snapshot = await transaction.get(contractsDB.getCollectionRef());
+			const allContracts = snapshot.docs.map((doc) => doc.data() as Contract);
+
+			if (approvalId) {
+				approvalRetry = allContracts.find((contract) => contract.approvalId === approvalId) ?? null;
+				if (approvalRetry) return;
+			}
+
+			// If acceptance committed first, only the accepted provider may
+			// create the draft. Reading the request in this transaction makes
+			// the contract and quote-acceptance paths serialize on it.
+			const requestDoc = await transaction.get(requestCollection.getDocumentRef(requestId));
+			const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest | undefined;
+			if (currentRequest?.status === 'contracted') {
+				const quoteSnapshot = await transaction.get(quotesDB.getCollectionRef());
+				const acceptedQuote = quoteSnapshot.docs
+					.map((doc) => doc.data() as Quote)
+					.find(
+						(quote) =>
+							quote.requestId === requestId &&
+							quote.requestType === requestType &&
+							quote.status === 'accepted'
+					);
+				if (!acceptedQuote || acceptedQuote.expertSupplierId !== expertSupplierId) {
+					providerMismatch = true;
+					return;
+				}
+			}
+
+			activeConflict =
+				allContracts.find((contract) => {
+					const isForSameRequest =
+						(requestType === 'work' && contract.workRequestId === requestId) ||
+						(requestType === 'material' && contract.materialRequestId === requestId);
+					const isActive = !['cancelled', 'terminated'].includes(contract.status);
+					return isForSameRequest && isActive;
+				}) ?? null;
+			if (activeConflict) return;
+
+			transaction.create(contractsDB.getDocumentRef(contractId), newContract as Contract);
+			createdContract = newContract as Contract;
+		});
+
+		if (approvalRetry) {
+			return res.status(200).json(approvalRetry);
+		}
+		if (providerMismatch) {
+			return res.status(403).json({
+				message:
+					'This request was contracted with a different provider. The accepted quote provider must create the contract.'
+			});
+		}
+		const conflictContract = activeConflict as Contract | null;
+		if (conflictContract) {
+			return res.status(409).json({
+				message: `An active contract already exists for this ${requestType} request. Contract ID: ${conflictContract.id}`
+			});
+		}
+		if (!createdContract) {
+			throw new Error('Contract transaction completed without creating a draft.');
+		}
+		const draftContract = createdContract as Contract;
+
+		console.log('[POST /api/contracts] Successfully created contract in DB, ID:', draftContract.id);
 
 		// Send a system message to the chat
 		await sendSystemMessage(
-			createdContract.customerId,
-			createdContract.expertSupplierId,
-			`A new contract draft (ID: ${createdContract.id.substring(
+			draftContract.customerId,
+			draftContract.expertSupplierId,
+			`A new contract draft (ID: ${draftContract.id.substring(
 				0,
 				8
 			)}) has been created and is ready for review.`,
 			{
-				contractId: createdContract.id,
+				contractId: draftContract.id,
 				workRequestId,
 				materialRequestId
 			}

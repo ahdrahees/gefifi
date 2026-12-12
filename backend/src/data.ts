@@ -84,6 +84,16 @@ export class FirestoreCollection<T extends Identifiable> {
 		return getFirestoreClient().collection(this.collectionName);
 	}
 
+	/** Exposed for multi-document transactions in route handlers. */
+	public getDocumentRef(id: string) {
+		return this.collection.doc(id);
+	}
+
+	/** Exposed for multi-document transactions in route handlers. */
+	public getCollectionRef() {
+		return this.collection;
+	}
+
 	/**
 	 * Creates a new document in a subcollection.
 	 * @param parentDocId The ID of the parent document

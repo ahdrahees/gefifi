@@ -2,7 +2,11 @@ import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { Contract, ContractComment, Attachment, WorkRequest, MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { uploadEntityAttachment } from '../file-storage';
+import {
+	FileValidationError,
+	assertFileContentType,
+	uploadEntityAttachment
+} from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
 import { attachmentUpload } from './shared/middleware';
 import crypto from 'crypto';
@@ -16,28 +20,26 @@ const materialRequestsDB = new FirestoreCollection('materialRequests');
 const router = Router();
 
 async function syncLinkedRequestStatus(contract: Contract, now: string): Promise<void> {
-    const terminalStatuses = ['cancelled', 'completed', 'closed', 'expired'];
-    if (contract.workRequestId) {
-        const request = (await workRequestsDB.findById(
-            contract.workRequestId
-        )) as WorkRequest | null;
-        if (request && !terminalStatuses.includes(request.status)) {
-            await workRequestsDB.update(contract.workRequestId, {
-                status: 'contracted',
-                updatedAt: now
-            });
-        }
-    } else if (contract.materialRequestId) {
-        const request = (await materialRequestsDB.findById(
-            contract.materialRequestId
-        )) as MaterialRequest | null;
-        if (request && !terminalStatuses.includes(request.status)) {
-            await materialRequestsDB.update(contract.materialRequestId, {
-                status: 'contracted',
-                updatedAt: now
-            });
-        }
-    }
+	const terminalStatuses = ['cancelled', 'completed', 'closed', 'expired'];
+	if (contract.workRequestId) {
+		const request = (await workRequestsDB.findById(contract.workRequestId)) as WorkRequest | null;
+		if (request && !terminalStatuses.includes(request.status)) {
+			await workRequestsDB.update(contract.workRequestId, {
+				status: 'contracted',
+				updatedAt: now
+			});
+		}
+	} else if (contract.materialRequestId) {
+		const request = (await materialRequestsDB.findById(
+			contract.materialRequestId
+		)) as MaterialRequest | null;
+		if (request && !terminalStatuses.includes(request.status)) {
+			await materialRequestsDB.update(contract.materialRequestId, {
+				status: 'contracted',
+				updatedAt: now
+			});
+		}
+	}
 }
 
 router.put(
@@ -55,6 +57,13 @@ router.put(
 			const signatureFiles = req.files as Express.Multer.File[];
 			if (!contract) {
 				return res.status(404).json({ message: 'Contract not found.' });
+			}
+
+			// Validate every attachment before changing signature state. A later
+			// upload failure must not leave a contract signed while dropping the
+			// attachment the signer submitted.
+			for (const file of signatureFiles ?? []) {
+				assertFileContentType(file);
 			}
 			const now = new Date().toISOString();
 
@@ -342,7 +351,9 @@ router.put(
 		} catch (error: unknown) {
 			console.error('Error signing contract:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
-			res.status(500).json({ message: 'Failed to sign contract.', error: errorMessage });
+			res
+				.status(error instanceof FileValidationError ? 400 : 500)
+				.json({ message: 'Failed to sign contract.', error: errorMessage });
 		}
 	}
 );
