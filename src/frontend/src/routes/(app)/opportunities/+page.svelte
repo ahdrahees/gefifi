@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -158,10 +158,9 @@
 					id: request.id,
 					type: request.requestType,
 					title: request.title || 'Untitled request',
-					location:
-						request.requestType === 'work'
-							? request.location || '—'
-							: request.deliveryLocation || '—',
+					location: coarseLocation(
+						request.requestType === 'work' ? request.location : request.deliveryLocation
+					),
 					value:
 						request.requestType === 'work'
 							? formatMoney(request.expectedCost)
@@ -185,10 +184,10 @@
 
 	let loadedSessionKey = '';
 
-	// The (app) layout renders children only after the session is restored, so
-	// afterNavigate covers the first load. URL sync also navigates, and the
-	// loaded-session guard keeps those from refetching.
-	afterNavigate(() => {
+	// The (app) layout mounts this page after the session is restored, so an
+	// effect covers direct loads and refreshes. URL sync does not refetch
+	// because the loaded-session guard stays set.
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 
@@ -237,6 +236,21 @@
 	function itemCount(items: MaterialRequest['items'] | undefined): string {
 		const count = items?.length ?? 0;
 		return `${count} ${count === 1 ? 'item' : 'items'}`;
+	}
+
+	/**
+	 * Feeds are browsable before any interest or contract exists. Show the
+	 * city/area segment rather than a full residential address until the
+	 * provider has a relationship with the request.
+	 */
+	function coarseLocation(value: string | undefined): string {
+		const trimmed = value?.trim() ?? '';
+		if (!trimmed) return '—';
+		const parts = trimmed
+			.split(',')
+			.map((part) => part.trim())
+			.filter(Boolean);
+		return parts.length > 1 ? parts[parts.length - 1] : trimmed;
 	}
 
 	function requestStatusVariant(status: string): BadgeVariant {
