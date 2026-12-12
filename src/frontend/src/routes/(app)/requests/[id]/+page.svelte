@@ -128,7 +128,11 @@
 		formatStatus
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
-	import { buildStatusActions, selectedProviderId, type StatusAction } from '$lib/requests/status-actions';
+	import {
+		buildStatusActions,
+		selectedProviderId,
+		type StatusAction
+	} from '$lib/requests/status-actions';
 	import { safeUrl } from '$lib/safeUrl';
 	import { coarseLocation } from '$lib/utils/location';
 	import type {
@@ -270,7 +274,6 @@
 			? workRequest?.location?.trim() || ''
 			: materialRequest?.deliveryLocation?.trim() || ''
 	);
-
 
 	const pageTitle = $derived(
 		!id || !requestType || notFound
@@ -1422,9 +1425,7 @@
 		} catch (error: unknown) {
 			toast.error('Could not express interest', {
 				description:
-					error instanceof Error && error.message
-						? error.message
-						: 'Please try again in a moment.'
+					error instanceof Error && error.message ? error.message : 'Please try again in a moment.'
 			});
 		} finally {
 			if (expressingInterestId === origin.requestId) expressingInterestId = null;
@@ -1459,11 +1460,12 @@
 				await apiClient.updateMaterialRequestStatus(origin.id, nextStatus);
 			}
 
-			if (
-				requestSequence !== origin.sequence ||
-				id !== origin.id ||
-				requestType !== origin.type
-			) {
+			if (requestSequence !== origin.sequence || id !== origin.id || requestType !== origin.type) {
+				// If the same request is open again, reload it so this committed
+				// update is not hidden by a reload that started earlier.
+				if (id === origin.id && requestType === origin.type) {
+					void loadRequest(origin.id, origin.type);
+				}
 				return;
 			}
 
@@ -1481,7 +1483,19 @@
 
 			void loadContract(origin.id, origin.type, origin.sequence);
 		} catch (error: unknown) {
-			statusError = errorText(error, 'Could not update this request.');
+			const message = errorText(error, 'Could not update this request.');
+			const stillSameDialog =
+				statusDialogOpen &&
+				id === origin.id &&
+				requestType === origin.type &&
+				statusAction === origin.action;
+			if (stillSameDialog) {
+				statusError = message;
+			} else {
+				toast.error('Request update failed', {
+					description: `${origin.action.label} · ${origin.title}: ${message}`
+				});
+			}
 		} finally {
 			statusUpdating = false;
 		}
@@ -1814,7 +1828,9 @@
 				<TabsTrigger value="quotes" class="px-2">
 					Quotes
 					{#if !isLoadingQuotes && !quotesError}
-						<Badge size="sm" variant="secondary" class="hidden sm:inline-flex">{quotes.length}</Badge>
+						<Badge size="sm" variant="secondary" class="hidden sm:inline-flex"
+							>{quotes.length}</Badge
+						>
 					{/if}
 				</TabsTrigger>
 				{#if isCustomer}
@@ -2023,8 +2039,8 @@
 								<AlertDescription>
 									{#if isCustomer}
 										{quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
-											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}. All other
-										quotes for this request were rejected, and the request is contracted.
+											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}. All
+										other quotes for this request were rejected, and the request is contracted.
 									{:else}
 										This request is contracted. {quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
 											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}.
@@ -2135,11 +2151,7 @@
 										{#if reason}
 											<p class="caption text-muted-foreground">{reason}</p>
 										{:else}
-											<Button
-												size="sm"
-												class="self-start"
-												onclick={() => openAcceptDialog(quote)}
-											>
+											<Button size="sm" class="self-start" onclick={() => openAcceptDialog(quote)}>
 												<CheckCircleIcon aria-hidden="true" />
 												Accept quote
 											</Button>
@@ -2153,99 +2165,99 @@
 					<div class="hidden sm:block">
 						<TableScrollArea>
 							<Table size="sm">
-							<TableHeader>
-								<TableRow>
-									{#if isCustomer && !acceptedQuote}
-										<TableColumnHeader class="w-10">
-											<span class="sr-only">Compare</span>
-										</TableColumnHeader>
-									{/if}
-									<TableColumnHeader>Provider</TableColumnHeader>
-									<TableColumnHeader numeric>Amount</TableColumnHeader>
-									<TableColumnHeader>Validity</TableColumnHeader>
-									<TableColumnHeader>Version</TableColumnHeader>
-									<TableColumnHeader>Status</TableColumnHeader>
-									<TableColumnHeader>Submitted</TableColumnHeader>
-									{#if isCustomer && !acceptedQuote}
-										<TableColumnHeader>Decision</TableColumnHeader>
-									{/if}
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{#each quotes as quote (quote.id)}
-									{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
-									{@const comparable = isComparableQuote(quote)}
+								<TableHeader>
 									<TableRow>
 										{#if isCustomer && !acceptedQuote}
-											<TableCell>
-												<Checkbox
-													size="sm"
-													checked={selectedForCompare.has(quote.id)}
-													disabled={!comparable || isCompareCheckboxDisabled(quote)}
-													onCheckedChange={(details) =>
-														toggleCompare(quote.id, details.checked === true)}
-													aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
-													title={!comparable
-														? 'Only submitted or under-review quotes can be compared.'
-														: isCompareCheckboxDisabled(quote)
-															? 'You can compare up to 3 quotes.'
-															: undefined}
-												/>
-											</TableCell>
+											<TableColumnHeader class="w-10">
+												<span class="sr-only">Compare</span>
+											</TableColumnHeader>
 										{/if}
-										<TableCell>
-											<span class="body-sm-strong text-ink block">
-												{quoteProvider(quote)}
-											</span>
-											<span class="caption text-muted-foreground block truncate">
-												{quote.title?.trim() || 'Quote'}
-											</span>
-										</TableCell>
-										<TableCell numeric>
-											<span class="data-value">{formatMoney(quote.amount, quote.currency)}</span>
-										</TableCell>
-										<TableCell>
-											<span class="data-value whitespace-nowrap">{quoteValidity(quote)}</span>
-										</TableCell>
-										<TableCell>
-											<span class="data-value">v{quote.version ?? 1}</span>
-										</TableCell>
-										<TableCell>
-											<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
-												{formatStatus(quote.status)}
-											</Badge>
-										</TableCell>
-										<TableCell>
-											<span class="data-value text-muted-foreground whitespace-nowrap">
-												{formatDate(quote.submittedAt)}
-											</span>
-										</TableCell>
+										<TableColumnHeader>Provider</TableColumnHeader>
+										<TableColumnHeader numeric>Amount</TableColumnHeader>
+										<TableColumnHeader>Validity</TableColumnHeader>
+										<TableColumnHeader>Version</TableColumnHeader>
+										<TableColumnHeader>Status</TableColumnHeader>
+										<TableColumnHeader>Submitted</TableColumnHeader>
 										{#if isCustomer && !acceptedQuote}
-											<TableCell>
-												{#if reason}
-													<Button
-														size="xs"
-														variant="outline"
-														class="btn-secondary"
-														disabled
-														title={reason}
-													>
-														Accept
-													</Button>
-													<span class="caption text-muted-foreground mt-1 block min-w-40">
-														{reason}
-													</span>
-												{:else}
-													<Button size="xs" onclick={() => openAcceptDialog(quote)}>
-														<CheckCircleIcon aria-hidden="true" />
-														Accept
-													</Button>
-												{/if}
-											</TableCell>
+											<TableColumnHeader>Decision</TableColumnHeader>
 										{/if}
 									</TableRow>
-								{/each}
-							</TableBody>
+								</TableHeader>
+								<TableBody>
+									{#each quotes as quote (quote.id)}
+										{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
+										{@const comparable = isComparableQuote(quote)}
+										<TableRow>
+											{#if isCustomer && !acceptedQuote}
+												<TableCell>
+													<Checkbox
+														size="sm"
+														checked={selectedForCompare.has(quote.id)}
+														disabled={!comparable || isCompareCheckboxDisabled(quote)}
+														onCheckedChange={(details) =>
+															toggleCompare(quote.id, details.checked === true)}
+														aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
+														title={!comparable
+															? 'Only submitted or under-review quotes can be compared.'
+															: isCompareCheckboxDisabled(quote)
+																? 'You can compare up to 3 quotes.'
+																: undefined}
+													/>
+												</TableCell>
+											{/if}
+											<TableCell>
+												<span class="body-sm-strong text-ink block">
+													{quoteProvider(quote)}
+												</span>
+												<span class="caption text-muted-foreground block truncate">
+													{quote.title?.trim() || 'Quote'}
+												</span>
+											</TableCell>
+											<TableCell numeric>
+												<span class="data-value">{formatMoney(quote.amount, quote.currency)}</span>
+											</TableCell>
+											<TableCell>
+												<span class="data-value whitespace-nowrap">{quoteValidity(quote)}</span>
+											</TableCell>
+											<TableCell>
+												<span class="data-value">v{quote.version ?? 1}</span>
+											</TableCell>
+											<TableCell>
+												<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
+													{formatStatus(quote.status)}
+												</Badge>
+											</TableCell>
+											<TableCell>
+												<span class="data-value text-muted-foreground whitespace-nowrap">
+													{formatDate(quote.submittedAt)}
+												</span>
+											</TableCell>
+											{#if isCustomer && !acceptedQuote}
+												<TableCell>
+													{#if reason}
+														<Button
+															size="xs"
+															variant="outline"
+															class="btn-secondary"
+															disabled
+															title={reason}
+														>
+															Accept
+														</Button>
+														<span class="caption text-muted-foreground mt-1 block min-w-40">
+															{reason}
+														</span>
+													{:else}
+														<Button size="xs" onclick={() => openAcceptDialog(quote)}>
+															<CheckCircleIcon aria-hidden="true" />
+															Accept
+														</Button>
+													{/if}
+												</TableCell>
+											{/if}
+										</TableRow>
+									{/each}
+								</TableBody>
 							</Table>
 						</TableScrollArea>
 					</div>
@@ -2485,7 +2497,6 @@
 								</DrawerContent>
 							</DrawerPositioner>
 						</Drawer>
-
 
 						<Dialog bind:open={acceptDialogOpen}>
 							<DialogBackdrop />
@@ -3079,9 +3090,7 @@
 			<DialogPositioner>
 				<DialogContent size="sm">
 					<DialogHeader>
-						<DialogTitle class="display-sm"
-							>{statusAction?.label ?? 'Update request'}</DialogTitle
-						>
+						<DialogTitle class="display-sm">{statusAction?.label ?? 'Update request'}</DialogTitle>
 						<DialogCloseIcon />
 						<DialogDescription class="body-sm">
 							{statusAction?.description ?? 'Review this change before confirming.'}
