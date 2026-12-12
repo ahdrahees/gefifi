@@ -26,6 +26,8 @@ type DevUser = {
 	userType: string;
 	name: string;
 	phoneNumber?: string;
+	isActive: boolean;
+	profile: Record<string, unknown>;
 };
 
 const firestoreValue = (value: unknown): unknown => {
@@ -52,8 +54,14 @@ function devConfig(): { secret: string; projectId: string; emulatorHost: string 
 		const envPath = path.resolve(process.cwd(), 'backend/.env');
 		const env = readFileSync(envPath, 'utf8');
 		const read = (key: string) => {
-			const match = env.match(new RegExp(`^${key}=(.*)$`, 'm'));
-			return match?.[1]?.trim().replace(/^["']|["']$/g, '') ?? '';
+			const match = env.match(new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, 'm'));
+			let value = match?.[1]?.trim() ?? '';
+			if (/^["']/.test(value) && value.endsWith(value[0])) {
+				value = value.slice(1, -1);
+			} else {
+				value = value.replace(/\s+#.*$/, '').trim();
+			}
+			return value;
 		};
 		const secret = read('JWT_SECRET');
 		if (!secret) return null;
@@ -109,6 +117,8 @@ async function listSeededUsers(config: {
 				email: typeof fields.email === 'string' ? fields.email : '',
 				userType: typeof fields.userType === 'string' ? fields.userType : '',
 				phoneNumber: typeof fields.phoneNumber === 'string' ? fields.phoneNumber : '',
+				isActive: fields.isActive !== false,
+				profile,
 				name:
 					(typeof profile.fullName === 'string' && profile.fullName) ||
 					(typeof profile.companyName === 'string' && profile.companyName) ||
@@ -120,11 +130,21 @@ async function listSeededUsers(config: {
 			(user) =>
 				user.id.startsWith('local-') &&
 				user.email.toLowerCase().endsWith('@example.test') &&
+				user.isActive &&
 				order[user.userType] !== undefined
 		)
 		.sort(
 			(a, b) => order[a.userType] - order[b.userType] || a.name.localeCompare(b.name)
 		);
+}
+
+function isAllowedDevLoginClient(req: { socket: { remoteAddress?: string } }): boolean {
+	const address = req.socket.remoteAddress ?? '';
+	if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') {
+		return true;
+	}
+	// Tailscale CGNAT range, used by the remote local-QA host.
+	return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address);
 }
 
 function devTestLoginPlugin(): Plugin {
@@ -142,6 +162,10 @@ function devTestLoginPlugin(): Plugin {
 					res.setHeader('Cache-Control', 'no-store');
 					res.end(JSON.stringify(body));
 				};
+
+				if (!isAllowedDevLoginClient(req)) {
+					return send(403, { message: 'Dev test login is only available from this machine or Tailscale.' });
+				}
 
 				const config = devConfig();
 				if (!config) {
@@ -179,7 +203,13 @@ function devTestLoginPlugin(): Plugin {
 								email: user.email,
 								phoneNumber: user.phoneNumber ?? '',
 								userType: user.userType,
-								profile: { fullName: user.name }
+								isActive: true,
+								profile: {
+									...user.profile,
+									fullName:
+										(typeof user.profile.fullName === 'string' && user.profile.fullName) ||
+										user.name
+								}
 							}
 						});
 					}
