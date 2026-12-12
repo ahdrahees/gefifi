@@ -52,6 +52,7 @@ describe('dictation rate limit', () => {
 
 	test('does not double the limit when the shared store fails intermittently', async () => {
 		let fail = false;
+		let sharedCalls = 0;
 		const flakyStore = {
 			increment: async (
 				userId: string,
@@ -60,6 +61,7 @@ describe('dictation rate limit', () => {
 				limit: number,
 				now: number
 			) => {
+				sharedCalls += 1;
 				if (fail) throw new Error('store down');
 				const result = await store.increment(userId, windowStart, windowMs, limit, now);
 				return result;
@@ -79,6 +81,9 @@ describe('dictation rate limit', () => {
 		expect((await checkDictationRateLimit('user-a', 3_000, options, flakyStore)).allowed).toBe(
 			false
 		);
+		// The denied request is rejected by the local mirror before spending
+		// another unit of the shared allowance.
+		expect(sharedCalls).toBe(2);
 	});
 
 	test('shares the window through the Firestore store', async () => {
@@ -118,5 +123,11 @@ describe('dictation rate limit', () => {
 			false
 		);
 		expect(docs.get('user-a')?.count).toBe(2);
+
+		// A delayed request from an older window must not reset the shared bucket.
+		docs.set('user-a', { windowStart: 120_000, count: 1 });
+		const stale = await sharedStore.increment('user-a', 60_000, 60_000, 2, 61_000);
+		expect(stale.allowed).toBe(false);
+		expect(docs.get('user-a')?.windowStart).toBe(120_000);
 	});
 });

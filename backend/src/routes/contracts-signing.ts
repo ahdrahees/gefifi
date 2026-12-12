@@ -59,12 +59,6 @@ router.put(
 				return res.status(404).json({ message: 'Contract not found.' });
 			}
 
-			// Validate every attachment before changing signature state. A later
-			// upload failure must not leave a contract signed while dropping the
-			// attachment the signer submitted.
-			for (const file of signatureFiles ?? []) {
-				assertFileContentType(file);
-			}
 			const now = new Date().toISOString();
 
 			// Idempotent recovery: a previous attempt may have signed the
@@ -73,6 +67,13 @@ router.put(
 			if (contract.status === 'signed') {
 				await syncLinkedRequestStatus(contract, now);
 				return res.status(200).json(contract);
+			}
+
+			// Validate every attachment before changing signature state. A later
+			// upload failure must not leave a contract signed while dropping the
+			// attachment the signer submitted.
+			for (const file of signatureFiles ?? []) {
+				assertFileContentType(file);
 			}
 
 			if (contract.status !== 'draft' && contract.status !== 'awaiting_signatures') {

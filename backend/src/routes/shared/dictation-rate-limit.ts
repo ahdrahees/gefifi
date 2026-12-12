@@ -92,6 +92,14 @@ export class InMemoryRateLimitStore implements RateLimitStore {
 		return 'ok';
 	}
 
+	/** True when this window is already at (or behind) the local limit. */
+	wouldExceed(userId: string, windowStart: number, limit: number): boolean {
+		const bucket = this.buckets.get(userId);
+		if (!bucket) return false;
+		if (bucket.windowStart > windowStart) return true;
+		return bucket.windowStart === windowStart && bucket.count >= limit;
+	}
+
 	clear(): void {
 		this.buckets.clear();
 	}
@@ -115,6 +123,11 @@ export class FirestoreRateLimitStore implements RateLimitStore {
 		return db.runTransaction(async (transaction) => {
 			const snapshot = await transaction.get(ref);
 			const data = snapshot.exists ? snapshot.data() : undefined;
+			// Never move the shared window backwards; a delayed request from an
+			// older window must not reset the active bucket.
+			if (data && Number(data.windowStart) > windowStart) {
+				return denied(windowStart, windowMs, now);
+			}
 			const count = data && data.windowStart === windowStart ? Number(data.count) || 0 : 0;
 
 			if (count >= limit) return denied(windowStart, windowMs, now);
@@ -147,6 +160,12 @@ export async function checkDictationRateLimit(
 	const windowStart = Math.floor(now / windowMs) * windowMs;
 
 	try {
+		// Do not spend shared quota when the local mirror already knows this
+		// window is exhausted; that request will be denied below anyway.
+		if (store !== fallbackStore && fallbackStore.wouldExceed(userId, windowStart, perUser)) {
+			return denied(windowStart, windowMs, now);
+		}
+
 		const result = await store.increment(userId, windowStart, windowMs, perUser, now);
 
 		// Mirror successful distributed increments into the local bucket. If

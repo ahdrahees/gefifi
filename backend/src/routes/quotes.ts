@@ -241,11 +241,7 @@ async function canSubmitQuote(
 
 	// New quotes are only accepted while a request is still being sourced.
 	// Contracted/ordered/in-progress requests use the revision flow instead.
-	const quotingWorkStatuses = ['open', 'in_discussion', 'awaiting_quotes'];
-	const quotingMaterialStatuses = ['open', 'quoting'];
-	const allowedStatuses = requestType === 'work' ? quotingWorkStatuses : quotingMaterialStatuses;
-
-	if (!allowedStatuses.includes(request.status)) {
+	if (!isQuotingStatus(requestType, request.status)) {
 		return {
 			canSubmit: false,
 			reason: 'This request is no longer accepting new quotes'
@@ -261,6 +257,8 @@ router.post(
 	authenticateToken,
 	attachmentUpload.array('files', 10),
 	async (req: AuthenticatedRequest, res: Response) => {
+		const uploadedFilePaths: string[] = [];
+		let quotePersisted = false;
 		try {
 			const {
 				requestId,
@@ -308,7 +306,6 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
-			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
@@ -379,6 +376,7 @@ router.post(
 				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
 				return res.status(409).json({ message: 'This request is no longer accepting new quotes.' });
 			}
+			quotePersisted = true;
 
 			// Send system message for non-chat quote submissions
 			// Find chat between customer and expert/supplier to send notification
@@ -440,6 +438,9 @@ router.post(
 				}
 			});
 		} catch (error) {
+			if (!quotePersisted) {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
+			}
 			console.error('Error submitting quote:', error);
 			if (error instanceof FileValidationError) {
 				return res.status(400).json({ message: error.message });
@@ -552,6 +553,7 @@ router.put(
 			const { quoteId } = req.params;
 			const userId = req.user!.id;
 			const userType = req.user!.userType;
+			const body = req.body ?? {};
 
 			// Get existing quote
 			const existingQuote = await quotesDB.findById(quoteId);
@@ -582,7 +584,7 @@ router.put(
 				'files'
 			];
 			const attemptedProtectedField = protectedFields.find((field) =>
-				Object.prototype.hasOwnProperty.call(req.body ?? {}, field)
+				Object.prototype.hasOwnProperty.call(body, field)
 			);
 			if (attemptedProtectedField) {
 				return res
@@ -612,37 +614,37 @@ router.put(
 				updatedAt: new Date().toISOString()
 			};
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'title')) {
-				const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+			if (Object.prototype.hasOwnProperty.call(body, 'title')) {
+				const title = typeof body.title === 'string' ? body.title.trim() : '';
 				if (!title) {
 					return res.status(400).json({ message: 'title must be a non-empty string.' });
 				}
 				updateData.title = title;
 			}
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'description')) {
+			if (Object.prototype.hasOwnProperty.call(body, 'description')) {
 				updateData.description =
-					typeof req.body.description === 'string' ? req.body.description.trim() : '';
+					typeof body.description === 'string' ? body.description.trim() : '';
 			}
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'amount')) {
-				const parsedAmount = parseQuoteAmount(req.body.amount);
+			if (Object.prototype.hasOwnProperty.call(body, 'amount')) {
+				const parsedAmount = parseQuoteAmount(body.amount);
 				if (parsedAmount === null) {
 					return res.status(400).json({ message: 'amount must be a non-negative number.' });
 				}
 				if (parsedAmount !== undefined) updateData.amount = parsedAmount;
 			}
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'currency')) {
-				const currency = typeof req.body.currency === 'string' ? req.body.currency.trim() : '';
+			if (Object.prototype.hasOwnProperty.call(body, 'currency')) {
+				const currency = typeof body.currency === 'string' ? body.currency.trim() : '';
 				if (!currency) {
 					return res.status(400).json({ message: 'currency must be a non-empty string.' });
 				}
 				updateData.currency = currency;
 			}
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'validityDays')) {
-				const validityDays = parseQuoteValidityDays(req.body.validityDays);
+			if (Object.prototype.hasOwnProperty.call(body, 'validityDays')) {
+				const validityDays = parseQuoteValidityDays(body.validityDays);
 				if (validityDays === null || validityDays === undefined) {
 					return res.status(400).json({ message: 'validityDays must be a positive integer.' });
 				}
@@ -650,9 +652,9 @@ router.put(
 				updateData.validityDate = validityDateFromDays(validityDays);
 			}
 
-			if (Object.prototype.hasOwnProperty.call(req.body, 'additionalTerms')) {
+			if (Object.prototype.hasOwnProperty.call(body, 'additionalTerms')) {
 				updateData.additionalTerms =
-					typeof req.body.additionalTerms === 'string' ? req.body.additionalTerms.trim() : '';
+					typeof body.additionalTerms === 'string' ? body.additionalTerms.trim() : '';
 			}
 
 			if (Object.keys(updateData).length === 1) {
@@ -729,15 +731,10 @@ router.put(
 			const userId = req.user!.id;
 
 			// Validate status
-			const validStatuses = [
-				'submitted',
-				'under_review',
-				'accepted',
-				'rejected',
-				'expired',
-				'revised'
-			];
-			if (!validStatuses.includes(status)) {
+			const validStatuses: readonly string[] = QUOTE_STATUSES.filter(
+				(candidate) => candidate !== 'draft' && candidate !== 'revised'
+			);
+			if (typeof status !== 'string' || !validStatuses.includes(status)) {
 				return res.status(400).json({ message: 'Invalid status' });
 			}
 			const nextStatus = status as Quote['status'];
@@ -762,7 +759,14 @@ router.put(
 			const isAcceptRetry = nextStatus === 'accepted' && existingQuote.status === 'accepted';
 
 			if (nextStatus === existingQuote.status && !isAcceptRetry) {
-				await sendQuoteStatusNotification(existingQuote, nextStatus);
+				try {
+					await sendQuoteStatusNotification(existingQuote, nextStatus);
+				} catch (notificationError: unknown) {
+					console.warn(
+						'Quote status notification failed:',
+						notificationError instanceof Error ? notificationError.message : 'unknown error'
+					);
+				}
 				return res.json({
 					message: 'Quote status updated successfully',
 					status: nextStatus
@@ -806,26 +810,6 @@ router.put(
 				if (!['submitted', 'under_review'].includes(existingQuote.status)) {
 					return res.status(400).json({
 						message: 'Only submitted quotes can be accepted.'
-					});
-				}
-
-				// Do not contract the request for a provider while an active
-				// contract with another provider exists: the accepted provider
-				// would then be blocked by the duplicate-contract check.
-				const activeContract = (await contractsDB.getAll()).find((contract) => {
-					const linkedRequestId =
-						existingQuote.requestType === 'work'
-							? contract.workRequestId
-							: contract.materialRequestId;
-					return (
-						linkedRequestId === existingQuote.requestId &&
-						!['cancelled', 'terminated'].includes(contract.status)
-					);
-				});
-				if (activeContract && activeContract.expertSupplierId !== existingQuote.expertSupplierId) {
-					return res.status(400).json({
-						message:
-							'An active contract already exists with a different provider. Resolve it before accepting this quote.'
 					});
 				}
 			}
@@ -1011,7 +995,14 @@ router.put(
 				}
 			}
 
-			await sendQuoteStatusNotification(existingQuote, nextStatus);
+			try {
+				await sendQuoteStatusNotification(existingQuote, nextStatus);
+			} catch (notificationError: unknown) {
+				console.warn(
+					'Quote status committed but the notification failed:',
+					notificationError instanceof Error ? notificationError.message : 'unknown error'
+				);
+			}
 
 			res.json({
 				message: 'Quote status updated successfully',
@@ -1030,6 +1021,8 @@ router.post(
 	authenticateToken,
 	attachmentUpload.array('files', 10),
 	async (req: AuthenticatedRequest, res: Response) => {
+		const uploadedFilePaths: string[] = [];
+		let revisionPersisted = false;
 		try {
 			const { quoteId } = req.params;
 			const userId = req.user!.id;
@@ -1079,7 +1072,6 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
-			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
@@ -1188,11 +1180,15 @@ router.post(
 					.status(409)
 					.json({ message: 'This quote or request changed before the revision was saved.' });
 			}
+			revisionPersisted = true;
 			res.status(201).json({
 				message: 'Quote revision created successfully',
 				quote: revisionQuote
 			});
 		} catch (error) {
+			if (!revisionPersisted) {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
+			}
 			console.error('Error creating quote revision:', error);
 			if (error instanceof FileValidationError) {
 				return res.status(400).json({ message: error.message });
@@ -1236,16 +1232,18 @@ router.delete(
 					.json({ message: 'This quote was accepted and can no longer be deleted.' });
 			}
 
-			// Remove quote ID from request's quotes array
+			// Remove the quote ID atomically so a concurrent publish is not lost.
 			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
-			const currentRequest = await requestRef.findById(existingQuote.requestId);
-			if (currentRequest) {
-				const updatedQuotes = (currentRequest.quotes || []).filter((id) => id !== quoteId);
-				await requestRef.update(existingQuote.requestId, {
-					quotes: updatedQuotes,
+			await getFirestoreClient().runTransaction(async (transaction) => {
+				const requestDoc = await transaction.get(
+					requestRef.getDocumentRef(existingQuote.requestId)
+				);
+				if (!requestDoc.exists) return;
+				transaction.update(requestRef.getDocumentRef(existingQuote.requestId), {
+					quotes: FieldValue.arrayRemove(quoteId),
 					updatedAt: new Date().toISOString()
 				});
-			}
+			});
 
 			res.json({ message: 'Quote deleted successfully' });
 		} catch (error) {
@@ -1261,6 +1259,8 @@ router.post(
 	authenticateToken,
 	attachmentUpload.array('files', 10),
 	async (req: AuthenticatedRequest, res: Response) => {
+		const uploadedFilePaths: string[] = [];
+		let quotePersisted = false;
 		try {
 			const { chatId } = req.params;
 			const {
@@ -1319,7 +1319,6 @@ router.post(
 
 			// Process uploaded files
 			const files = [];
-			const uploadedFilePaths: string[] = [];
 			if (req.files && Array.isArray(req.files)) {
 				for (const file of req.files) assertFileContentType(file);
 				for (const file of req.files) {
@@ -1389,6 +1388,7 @@ router.post(
 				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
 				return res.status(409).json({ message: 'This request is no longer accepting new quotes.' });
 			}
+			quotePersisted = true;
 
 			// Create quote message in chat (QuoteMessage type)
 			const messageId = uuidv4();
@@ -1435,6 +1435,9 @@ router.post(
 				}
 			});
 		} catch (error) {
+			if (!quotePersisted) {
+				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
+			}
 			console.error('Error submitting quote through chat:', error);
 			if (error instanceof FileValidationError) {
 				return res.status(400).json({ message: error.message });

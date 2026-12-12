@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { agentApprovalsDB, contractsDB, quotesDB } from '../data';
+import { agentApprovalsDB } from '../data';
 import { MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
-import { isSelectedProviderFrom } from './shared/provider-selection';
+import { isSelectedProvider } from './shared/provider-selection';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -12,18 +12,6 @@ const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialReq
 
 const router = Router();
 
-/**
- * The provider is the accepted quote owner, or the other party of a signed
- * contract when the request was contracted without an accepted quote.
- */
-async function isSelectedProvider(
-	requestId: string,
-	requestType: 'work' | 'material',
-	userId: string
-): Promise<boolean> {
-	const [quotes, contracts] = await Promise.all([quotesDB.getAll(), contractsDB.getAll()]);
-	return isSelectedProviderFrom(requestId, requestType, userId, quotes, contracts);
-}
 
 /**
  * Quantities are free-form strings with units ("5 bags", "500 ft"). Validate
@@ -48,6 +36,20 @@ export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'
  * quoting statuses; experts get read-only access to open material requests;
  * customers only see their own.
  */
+
+/** Suppliers who have not expressed interest only see a coarse location. */
+function redactLocationForViewer(
+	request: MaterialRequest,
+	user: JwtPayload
+): MaterialRequest {
+	const canSeeExact =
+		request.customerId === user.id ||
+		Boolean(request.interestedSuppliers?.includes(user.id)) ||
+		Boolean(request.invitedSuppliers?.includes(user.id));
+	if (canSeeExact) return request;
+	return { ...request, deliveryLocation: 'Location shared after interest' };
+}
+
 export function canViewMaterialRequest(
 	request: MaterialRequest,
 	user: Pick<JwtPayload, 'id' | 'userType'>
@@ -129,7 +131,9 @@ router.get(
 				(a: MaterialRequest, b: MaterialRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(sortedMaterialRequests);
+			res.status(200).json(
+				sortedMaterialRequests.map((request) => redactLocationForViewer(request, user))
+			);
 		} catch (error: unknown) {
 			console.error('Error fetching material requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -294,7 +298,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this material request.' });
 			}
 
-			res.status(200).json(materialRequest);
+			res.status(200).json(redactLocationForViewer(materialRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching material request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -351,6 +355,25 @@ router.put(
 				(typeof updateData.title !== 'string' || updateData.title.trim().length > 140)
 			) {
 				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
+			}
+
+			if (updateData.items !== undefined) {
+				if (!Array.isArray(updateData.items) || updateData.items.length === 0) {
+					return res.status(400).json({
+						message: 'Each item must have an itemName and a quantity greater than zero.'
+					});
+				}
+				for (const item of updateData.items) {
+					if (
+						typeof item?.itemName !== 'string' ||
+						!item.itemName.trim() ||
+						!hasPositiveQuantity(item?.quantity)
+					) {
+						return res.status(400).json({
+							message: 'Each item must have an itemName and a quantity greater than zero.'
+						});
+					}
+				}
 			}
 
 			// Validate and sanitize update data
@@ -414,6 +437,10 @@ router.put(
 			if (!status) {
 				return res.status(400).json({ message: 'Status is required.' });
 			}
+			const validStatuses = ['open', 'quoting', 'ordered', 'contracted', 'completed', 'cancelled'];
+			if (typeof status !== 'string' || !validStatuses.includes(status)) {
+				return res.status(400).json({ message: 'Invalid status value.' });
+			}
 
 			const materialRequest = await materialRequestsDB.findById(materialRequestId);
 			if (!materialRequest) {
@@ -444,17 +471,21 @@ router.put(
 						.status(403)
 						.json({ message: 'Only the selected supplier can update this request.' });
 				}
-			}
-
-			// Validate status transitions based on user role
-			const validStatuses = ['open', 'quoting', 'ordered', 'contracted', 'completed', 'cancelled'];
-			if (!validStatuses.includes(status)) {
-				return res.status(400).json({ message: 'Invalid status value.' });
+				const supplierTransitions: Record<string, string[]> = {
+					contracted: ['ordered'],
+					completed: ['contracted'],
+					cancelled: ['contracted']
+				};
+				if (!supplierTransitions[status]?.includes(materialRequest.status)) {
+					return res.status(400).json({
+						message: `This action is not available while the request is '${materialRequest.status}'.`
+					});
+				}
 			}
 
 			const now = new Date().toISOString();
 			const updatedMaterialRequest = await materialRequestsDB.update(materialRequestId, {
-				status,
+				status: status as MaterialRequest['status'],
 				updatedAt: now
 			});
 

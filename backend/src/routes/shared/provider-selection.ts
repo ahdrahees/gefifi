@@ -1,3 +1,4 @@
+import { FirestoreCollection } from '../../data';
 import type { Contract, Quote } from '../../interfaces';
 
 type SelectionQuote = Pick<Quote, 'requestId' | 'requestType' | 'status' | 'expertSupplierId'>;
@@ -37,4 +38,28 @@ export function isSelectedProviderFrom(
 			SELECTED_CONTRACT_STATUSES.has(contract.status)
 		);
 	});
+}
+
+const quotesDB = new FirestoreCollection<Quote>('quotes');
+const contractsDB = new FirestoreCollection<Contract>('contracts');
+
+/** Loads only the quotes and contracts for one request, then applies the rule. */
+export async function isSelectedProvider(
+	requestId: string,
+	requestType: 'work' | 'material',
+	userId: string
+): Promise<boolean> {
+	const [quoteSnapshot, contractSnapshot] = await Promise.all([
+		quotesDB.getCollectionRef().where('requestId', '==', requestId).get(),
+		requestType === 'work'
+			? contractsDB.getCollectionRef().where('workRequestId', '==', requestId).get()
+			: contractsDB.getCollectionRef().where('materialRequestId', '==', requestId).get()
+	]);
+	return isSelectedProviderFrom(
+		requestId,
+		requestType,
+		userId,
+		quoteSnapshot.docs.map((doc) => doc.data() as Quote),
+		contractSnapshot.docs.map((doc) => doc.data() as Contract)
+	);
 }

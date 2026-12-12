@@ -30,6 +30,10 @@ const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01]);
 const wav = Buffer.from('RIFF0000WAVE');
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
 const dxf = Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n');
+const bmp = Buffer.from([0x42, 0x4d, 0x00, 0x00]);
+const tiff = Buffer.from([0x49, 0x49, 0x2a, 0x00]);
+const heic = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypheic')]);
+const avif = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypavif')]);
 
 describe('extractMainBucketObjectPath', () => {
 	it('extracts paths from public URLs', () => {
@@ -95,12 +99,44 @@ describe('file content validation', () => {
 		expect(() => assertFileContentType(file('logo.svg', 'image/svg+xml', svg))).not.toThrow();
 		expect(() => assertFileContentType(file('voice.webm', 'audio/webm', webm))).not.toThrow();
 		expect(() => assertFileContentType(file('voice.wav', 'audio/wav', wav))).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('photo.bmp', 'image/bmp', bmp))
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('scan.tiff', 'image/tiff', tiff))
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('photo.heic', 'image/heic', heic))
+		).not.toThrow();
+		expect(() =>
+			assertFileContentType(file('photo.avif', 'image/avif', avif))
+		).not.toThrow();
 	});
 
 	it('rejects a text file renamed as an image', () => {
 		expect(() =>
 			assertFileContentType(file('fake.png', 'image/png', Buffer.from('MZ not really a png')))
 		).toThrow('File content does not match its type');
+	});
+
+	it('accepts MIME parameters such as the MediaRecorder codec suffix', () => {
+		expect(() =>
+			assertFileContentType(file('voice.webm', 'audio/webm;codecs=opus', webm))
+		).not.toThrow();
+	});
+
+	it('reports a recognized extension/MIME mismatch instead of unsupported', () => {
+		expect(() => assertFileContentType(file('photo.png', 'image/jpeg', png))).toThrow(
+			'File type does not match its extension'
+		);
+	});
+
+	it('rejects SVG uploads with scripts or event handlers', () => {
+		expect(() =>
+			assertFileContentType(
+				file('logo.svg', 'image/svg+xml', Buffer.from('<svg onload="alert(1)"></svg>'))
+			)
+		).toThrow('SVG uploads cannot contain scripts or event handlers.');
 	});
 
 	it('rejects a valid file when the declared type disagrees', () => {

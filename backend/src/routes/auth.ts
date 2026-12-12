@@ -7,8 +7,10 @@ import { OAuth2Client, TokenPayload } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { validateProfileData } from './shared/validation';
 import { getGoogleAudiences } from './shared/google-audience';
+import { isAllowedAppOrigin } from '../allowed-origins';
 import { otpService } from '../services/otp';
 import admin from 'firebase-admin';
+import { isUserType } from '../user-type';
 
 // Initialize databases
 const usersDB = new FirestoreCollection<User>('users');
@@ -18,9 +20,6 @@ const router = Router();
 // The audience is supplied explicitly to verifyIdToken, so the client itself
 // does not need a configured client ID at module load.
 const googleClient = new OAuth2Client();
-
-const isUserType = (value: unknown): value is User['userType'] =>
-	typeof value === 'string' && ['customer', 'expert', 'supplier'].includes(value);
 
 // Log only the message. Error objects from Google/Firestore can carry request
 // details we do not want in logs.
@@ -58,7 +57,7 @@ function signOAuthState(state: Omit<OAuthState, 'purpose'>): string {
 	});
 }
 
-function verifyOAuthState(value: string): OAuthState | null {
+export function verifyOAuthState(value: string): OAuthState | null {
 	const secret = process.env.JWT_SECRET;
 	if (!secret) return null;
 	try {
@@ -66,7 +65,7 @@ function verifyOAuthState(value: string): OAuthState | null {
 		if (payload.purpose !== OAUTH_STATE_PURPOSE) return null;
 		if (!isUserType(payload.role)) return null;
 		if (typeof payload.redirectUri !== 'string' || !payload.redirectUri) return null;
-		if (typeof payload.nonce !== 'string' || payload.nonce.length < 16) return null;
+		if (!isValidOAuthNonce(payload.nonce)) return null;
 		return {
 			purpose: OAUTH_STATE_PURPOSE,
 			role: payload.role,
@@ -78,25 +77,24 @@ function verifyOAuthState(value: string): OAuthState | null {
 	}
 }
 
-function isAllowedOAuthRedirect(redirectUri: string): boolean {
+export function isAllowedOAuthRedirect(redirectUri: string): boolean {
 	try {
 		const url = new URL(redirectUri);
 		if (url.pathname !== '/auth/callback') return false;
 		if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-		const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? '')
-			.split(',')
-			.map((origin) => origin.trim())
-			.filter(Boolean);
-		// ALLOWED_ORIGINS is empty in some local/dev setups; the Google client
-		// still only redirects to its registered callback URLs.
-		return allowedOrigins.length === 0 || allowedOrigins.includes(url.origin);
+		return isAllowedAppOrigin(url.origin);
 	} catch {
 		return false;
 	}
 }
 
+const isValidOAuthNonce = (value: unknown): value is string =>
+	typeof value === 'string' && value.length >= 16 && value.length <= 128;
+
 function getGoogleOAuthClientId(): string | null {
-	return process.env.GOOGLE_CLIENT_ID?.trim() || null;
+	// The configured value may be a comma-separated audience list; OAuth needs
+	// the primary client id only.
+	return getGoogleAudiences()[0] ?? null;
 }
 
 async function exchangeGoogleCode(code: string, redirectUri: string): Promise<string> {
@@ -470,6 +468,16 @@ export const createGoogleSignInHandler = (
 			} else {
 				// --- New User Registration Flow ---
 				isNewUser = true; // Set the flag to true
+				if (
+					stateRole &&
+					typeof userTypeForNewUser === 'string' &&
+					userTypeForNewUser &&
+					userTypeForNewUser !== stateRole
+				) {
+					return res.status(400).json({
+						message: 'The requested account type does not match this sign-in.'
+					});
+				}
 				const effectiveUserType = stateRole ?? userTypeForNewUser;
 				if (!isUserType(effectiveUserType)) {
 					return res.status(400).json({
@@ -563,7 +571,7 @@ router.get('/auth/google/start', (req, res) => {
 		if (!redirectUri || !isAllowedOAuthRedirect(redirectUri)) {
 			return res.status(400).json({ message: 'A valid app redirect URI is required.' });
 		}
-		if (nonce.length < 16 || nonce.length > 128) {
+		if (!isValidOAuthNonce(nonce)) {
 			return res.status(400).json({ message: 'A valid sign-in nonce is required.' });
 		}
 		const clientId = getGoogleOAuthClientId();

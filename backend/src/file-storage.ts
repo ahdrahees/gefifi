@@ -94,6 +94,10 @@ type FileSignature =
 	| 'jpeg'
 	| 'gif'
 	| 'webp'
+	| 'bmp'
+	| 'tiff'
+	| 'heic'
+	| 'avif'
 	| 'pdf'
 	| 'zip'
 	| 'ole'
@@ -121,6 +125,12 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (ascii(buffer, 6) === 'GIF87a' || ascii(buffer, 6) === 'GIF89a') return 'gif';
 	if (ascii(buffer, 4) === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WEBP')
 		return 'webp';
+	if (ascii(buffer, 2) === 'BM') return 'bmp';
+	if (
+		hasBytes(buffer, 0, [0x49, 0x49, 0x2a, 0x00]) ||
+		hasBytes(buffer, 0, [0x4d, 0x4d, 0x00, 0x2a])
+	)
+		return 'tiff';
 	if (ascii(buffer, 5) === '%PDF-') return 'pdf';
 	if (hasBytes(buffer, 0, [0x50, 0x4b, 0x03, 0x04])) return 'zip';
 	if (hasBytes(buffer, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) return 'ole';
@@ -142,11 +152,16 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	}
 	if (ascii(buffer, 4) === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WAVE')
 		return 'wav';
-	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') return 'mp4';
+	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
+		const brand = buffer.subarray(8, 12).toString('latin1');
+		if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) return 'heic';
+		if (brand === 'avif' || brand === 'avis') return 'avif';
+		return 'mp4';
+	}
 	return null;
 }
 
-function expectedSignatures(file: Express.Multer.File): FileSignature[] {
+function expectedSignatures(file: Express.Multer.File): FileSignature[] | null {
 	const extension = path.extname(file.originalname).toLowerCase();
 	const byExtension: Record<string, FileSignature[]> = {
 		'.png': ['png'],
@@ -154,6 +169,12 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] {
 		'.jpeg': ['jpeg'],
 		'.gif': ['gif'],
 		'.webp': ['webp'],
+		'.bmp': ['bmp'],
+		'.tif': ['tiff'],
+		'.tiff': ['tiff'],
+		'.heic': ['heic'],
+		'.heif': ['heic'],
+		'.avif': ['avif'],
 		'.pdf': ['pdf'],
 		'.docx': ['zip'],
 		'.xlsx': ['zip'],
@@ -176,6 +197,12 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] {
 		'image/jpg': ['jpeg'],
 		'image/gif': ['gif'],
 		'image/webp': ['webp'],
+		'image/bmp': ['bmp'],
+		'image/x-ms-bmp': ['bmp'],
+		'image/tiff': ['tiff'],
+		'image/heic': ['heic'],
+		'image/heif': ['heic'],
+		'image/avif': ['avif'],
 		'image/svg+xml': ['svg'],
 		'application/pdf': ['pdf'],
 		'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['zip'],
@@ -194,18 +221,33 @@ function expectedSignatures(file: Express.Multer.File): FileSignature[] {
 	};
 
 	const extensionSignatures = byExtension[extension] ?? [];
-	const mimeSignatures = byMime[file.mimetype] ?? [];
+	// Browsers and MediaRecorder append parameters such as ";codecs=opus".
+	const mimeType = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+	const mimeSignatures = byMime[mimeType] ?? [];
 
 	if (extensionSignatures.length > 0 && mimeSignatures.length > 0) {
 		// A recognized extension and a specific MIME type must agree. Treat
 		// application/octet-stream as a generic fallback for CAD files.
-		if (file.mimetype === 'application/octet-stream') {
+		if (mimeType === 'application/octet-stream') {
 			return extensionSignatures;
 		}
-		return extensionSignatures.filter((signature) => mimeSignatures.includes(signature));
+		const intersection = extensionSignatures.filter((signature) =>
+			mimeSignatures.includes(signature)
+		);
+		// Both sides are recognized but disagree: report a metadata mismatch
+		// instead of an unsupported type that hides the real cause.
+		return intersection.length > 0 ? intersection : null;
 	}
 
 	return extensionSignatures.length > 0 ? extensionSignatures : mimeSignatures;
+}
+
+/** Conservative check for the active-content features used by SVG XSS. */
+function hasUnsafeSvg(buffer: Buffer): boolean {
+	const text = buffer.subarray(0, 256 * 1024).toString('utf8').toLowerCase();
+	return /<script\b|<foreignobject\b|<iframe\b|<object\b|<embed\b|<!entity\b|\bon[a-z]+\s*=|\bjavascript:/.test(
+		text
+	);
 }
 
 /**
@@ -220,6 +262,11 @@ export function assertFileContentType(file: Express.Multer.File): void {
 	}
 
 	const expected = expectedSignatures(file);
+	if (expected === null) {
+		throw new FileValidationError(
+			`File type does not match its extension (${file.originalname || file.mimetype}).`
+		);
+	}
 	if (expected.length === 0) {
 		throw new FileValidationError(`Unsupported file type: ${file.mimetype || 'unknown'}.`);
 	}
@@ -229,6 +276,9 @@ export function assertFileContentType(file: Express.Multer.File): void {
 		throw new FileValidationError(
 			`File content does not match its type (${file.originalname || file.mimetype}).`
 		);
+	}
+	if (detected === 'svg' && hasUnsafeSvg(file.buffer)) {
+		throw new FileValidationError('SVG uploads cannot contain scripts or event handlers.');
 	}
 }
 

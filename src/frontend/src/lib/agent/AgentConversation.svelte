@@ -106,6 +106,21 @@
 		loadError && loadError.sessionId === activeSessionId ? loadError.message : null
 	);
 
+
+	function describeLoadError(cause: unknown): { message: string; retryable: boolean } {
+		if (cause instanceof ApiError && cause.status === 404) {
+			return {
+				message:
+					'This session no longer exists. It may have been deleted. Start a new chat or open your history.',
+				retryable: false
+			};
+		}
+		return {
+			message: 'This conversation could not be loaded. Check your connection and try again.',
+			retryable: true
+		};
+	}
+
 	// Load the transcript once per session; never duplicate an in-flight request.
 	$effect(() => {
 		const id = activeSessionId;
@@ -132,14 +147,9 @@
 			.catch((cause) => {
 				if (cancelled) return;
 				lastFetchedId = null;
-				loadErrorRetryable = !(cause instanceof ApiError && cause.status === 404);
-				loadError = {
-					sessionId: id,
-					message:
-						cause instanceof ApiError && cause.status === 404
-							? 'This session no longer exists. It may have been deleted. Start a new chat or open your history.'
-							: 'This conversation could not be loaded. Check your connection and try again.'
-				};
+				const described = describeLoadError(cause);
+				loadErrorRetryable = described.retryable;
+				loadError = { sessionId: id, message: described.message };
 				console.error('[AgentConversation] Failed to fetch session:', cause);
 			})
 			.finally(() => {
@@ -199,17 +209,13 @@
 		try {
 			await fetchSession(userId, id);
 		} catch (cause) {
+			if (id !== activeSessionId) return;
 			lastFetchedId = null;
-			loadErrorRetryable = !(cause instanceof ApiError && cause.status === 404);
-			loadError = {
-				sessionId: id,
-				message:
-					cause instanceof ApiError && cause.status === 404
-						? 'This session no longer exists. It may have been deleted. Start a new chat or open your history.'
-						: 'This conversation could not be loaded. Check your connection and try again.'
-			};
+			const described = describeLoadError(cause);
+			loadErrorRetryable = described.retryable;
+			loadError = { sessionId: id, message: described.message };
 		} finally {
-			if (loadingId === id) loadingId = null;
+			if (id === activeSessionId && loadingId === id) loadingId = null;
 		}
 	}
 

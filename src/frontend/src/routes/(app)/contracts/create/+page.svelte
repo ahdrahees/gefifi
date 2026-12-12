@@ -118,8 +118,10 @@
 				const parsed: unknown = JSON.parse(raw);
 				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 					const values = parsed as Record<string, unknown>;
-					const read = (key: string): string =>
-						typeof values[key] === 'string' ? values[key].trim() : '';
+					const read = (key: string): string => {
+						const value = values[key];
+						return typeof value === 'string' ? value.trim() : '';
+					};
 					const paymentTerms = read('paymentTerms');
 					const knownKeys = new Set(['deliveryTime', 'paymentTerms', 'warranty', 'notes']);
 					const humanize = (key: string): string =>
@@ -140,8 +142,9 @@
 					].filter(Boolean);
 					return {
 						paymentTerms: paymentTerms || undefined,
-						termsAndConditions:
-							lines.length > 0 ? lines.join('\n') : raw
+						// Parsed JSON is not legal text; never copy the serialization
+						// into the terms field when every key is mapped or empty.
+						termsAndConditions: lines.length > 0 ? lines.join('\n') : undefined
 					};
 				}
 			} catch {

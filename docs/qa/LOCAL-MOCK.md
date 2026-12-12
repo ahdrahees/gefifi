@@ -140,6 +140,7 @@ the local backend.
 ```bash
 VITE_API_BASE_LOCAL_URL=https://<qa-host>:8444 \
 VITE_AGENT_API_LOCAL_URL=https://<qa-host>:8444 \
+DEV_TEST_LOGIN=1 \
 bun run dev -- --config vite.local.config.ts --host 0.0.0.0 --port 5173 --strictPort
 ```
 
@@ -159,6 +160,9 @@ How it stays out of production:
   middleware in `vite.local.config.ts` (endpoints `/__dev-test/users`,
   `/__dev-test/login`). That config is only used by `vite dev`; `vite build`
   and the Express backend never load it, so no production server route exists.
+- The endpoint is opt-in: start Vite with `DEV_TEST_LOGIN=1`. It also rejects
+  forwarded requests (`x-forwarded-for`, `forwarded`, `x-real-ip`) so a local
+  tunnel or reverse proxy cannot expose token minting accidentally.
 - Minting reads `JWT_SECRET` from `backend/.env` and the users from the local
   Firestore emulator; it refuses anything that is not a seeded user (`local-*`
   id + `@example.test` email).
@@ -171,7 +175,9 @@ Manual fallback — read `.tmp/local-tokens.json` and set the token for the role
 you want:
 
 ```js
-const tokens = {/* contents of .tmp/local-tokens.json */};
+const tokens = {
+	/* contents of .tmp/local-tokens.json */
+};
 localStorage.setItem('authToken', tokens.customer.token);
 localStorage.setItem('authUser', JSON.stringify(tokens.customer.user));
 location.href = '/home';

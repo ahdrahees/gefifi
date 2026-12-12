@@ -35,12 +35,13 @@ if (!emulatorHost || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(emulatorHost.trim
 		'Refusing to seed a non-local Firestore. Set FIRESTORE_EMULATOR_HOST to the local emulator (127.0.0.1:8080).'
 	);
 }
+const [emulatorHostname, emulatorPort] = emulatorHost.trim().split(':');
 console.log(`Seeding local Firestore emulator at ${emulatorHost.trim()} (project ${projectId}).`);
 
 const db = new Firestore({
 	projectId,
-	host: '127.0.0.1',
-	port: 8080,
+	host: emulatorHostname,
+	port: Number(emulatorPort ?? 8080),
 	ssl: false
 });
 

@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { agentApprovalsDB, contractsDB, quotesDB } from '../data';
+import { agentApprovalsDB } from '../data';
 import { WorkRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
-import { isSelectedProviderFrom } from './shared/provider-selection';
+import { isSelectedProvider } from './shared/provider-selection';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -12,18 +12,6 @@ const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 
 const router = Router();
 
-/**
- * The provider is the accepted quote owner, or the other party of a signed
- * contract when the request was contracted without an accepted quote.
- */
-async function isSelectedProvider(
-	requestId: string,
-	requestType: 'work' | 'material',
-	userId: string
-): Promise<boolean> {
-	const [quotes, contracts] = await Promise.all([quotesDB.getAll(), contractsDB.getAll()]);
-	return isSelectedProviderFrom(requestId, requestType, userId, quotes, contracts);
-}
 
 /** Statuses an expert may discover and express interest in without an invite. */
 export const WORK_DISCOVERY_STATUSES: readonly string[] = [
@@ -38,6 +26,17 @@ export const WORK_DISCOVERY_STATUSES: readonly string[] = [
  * quoting statuses; suppliers get read-only access to open work requests;
  * customers only see their own.
  */
+
+/** Providers who have not expressed interest only see a coarse location. */
+function redactLocationForViewer(request: WorkRequest, user: JwtPayload): WorkRequest {
+	const canSeeExact =
+		request.customerId === user.id ||
+		Boolean(request.interestedExperts?.includes(user.id)) ||
+		Boolean(request.invitedExperts?.includes(user.id));
+	if (canSeeExact) return request;
+	return { ...request, location: 'Location shared after interest' };
+}
+
 export function canViewWorkRequest(
 	request: WorkRequest,
 	user: Pick<JwtPayload, 'id' | 'userType'>
@@ -117,7 +116,9 @@ router.get(
 				(a: WorkRequest, b: WorkRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(sortedWorkRequests);
+			res.status(200).json(
+				sortedWorkRequests.map((request) => redactLocationForViewer(request, user))
+			);
 		} catch (error: unknown) {
 			console.error('Error fetching work requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -268,7 +269,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this work request.' });
 			}
 
-			res.status(200).json(workRequest);
+			res.status(200).json(redactLocationForViewer(workRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching work request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -386,6 +387,20 @@ router.put(
 			if (!status) {
 				return res.status(400).json({ message: 'Status is required.' });
 			}
+			const validStatuses = [
+				'open',
+				'in_discussion',
+				'awaiting_quotes',
+				'contracted',
+				'in_progress',
+				'completed',
+				'cancelled',
+				'disputed',
+				'closed'
+			];
+			if (typeof status !== 'string' || !validStatuses.includes(status)) {
+				return res.status(400).json({ message: 'Invalid status value.' });
+			}
 
 			const workRequest = await workRequestsDB.findById(workRequestId);
 			if (!workRequest) {
@@ -409,34 +424,30 @@ router.put(
 				if (!providerStatuses.includes(status)) {
 					return res
 						.status(403)
-						.json({ message: 'Experts can only start, complete, or dispute a contracted request.' });
+						.json({
+							message: 'Experts can only start, complete, or dispute a contracted request.'
+						});
 				}
 				if (!(await isSelectedProvider(workRequestId, 'work', user.id))) {
 					return res
 						.status(403)
 						.json({ message: 'Only the selected expert can update this request.' });
 				}
-			}
-
-			// Validate status transitions based on user role
-			const validStatuses = [
-				'open',
-				'in_discussion',
-				'awaiting_quotes',
-				'contracted',
-				'in_progress',
-				'completed',
-				'cancelled',
-				'disputed',
-				'closed'
-			];
-			if (!validStatuses.includes(status)) {
-				return res.status(400).json({ message: 'Invalid status value.' });
+				const providerTransitions: Record<string, string[]> = {
+					in_progress: ['contracted'],
+					completed: ['in_progress'],
+					disputed: ['in_progress']
+				};
+				if (!providerTransitions[status]?.includes(workRequest.status)) {
+					return res.status(400).json({
+						message: `This action is not available while the request is '${workRequest.status}'.`
+					});
+				}
 			}
 
 			const now = new Date().toISOString();
 			const updatedWorkRequest = await workRequestsDB.update(workRequestId, {
-				status,
+				status: status as WorkRequest['status'],
 				updatedAt: now
 			});
 

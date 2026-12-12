@@ -392,12 +392,22 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 			| { kind: 'approval'; contract: Contract }
 			| { kind: 'mismatch' }
 			| { kind: 'conflict'; contract: Contract }
+			| { kind: 'missing' }
+			| { kind: 'closed'; status: string }
 			| { kind: 'created'; contract: Contract };
 
 		const outcome = await getFirestoreClient().runTransaction(
 			async (transaction): Promise<ContractOutcome> => {
 				const contractsRef = contractsDB.getCollectionRef();
+
+				// A retry after a lost response must return the existing draft.
+				// Reading the deterministic document id also makes concurrent
+				// retries serialize instead of racing the query below.
 				if (approvalId) {
+					const approvalDoc = await transaction.get(contractsDB.getDocumentRef(approvalId));
+					if (approvalDoc.exists) {
+						return { kind: 'approval', contract: approvalDoc.data() as Contract };
+					}
 					const approvalSnapshot = await transaction.get(
 						contractsRef.where('approvalId', '==', approvalId)
 					);
@@ -409,6 +419,35 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 					}
 				}
 
+				const requestDoc = await transaction.get(requestCollection.getDocumentRef(requestId));
+				if (!requestDoc.exists) return { kind: 'missing' };
+				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
+				const allowedStatuses =
+					requestType === 'work'
+						? ['open', 'in_discussion', 'awaiting_quotes', 'contracted']
+						: ['open', 'quoting', 'contracted'];
+				if (!allowedStatuses.includes(currentRequest.status)) {
+					return { kind: 'closed', status: currentRequest.status };
+				}
+
+				// The accepted quote owns the award regardless of the request's
+				// current status. A customer may reopen a request while the winning
+				// quote remains accepted, so checking the status alone is not enough.
+				const quoteSnapshot = await transaction.get(
+					quotesDB.getCollectionRef().where('requestId', '==', requestId)
+				);
+				const acceptedQuote = quoteSnapshot.docs
+					.map((doc) => doc.data() as Quote)
+					.find(
+						(quote) =>
+							quote.requestId === requestId &&
+							quote.requestType === requestType &&
+							quote.status === 'accepted'
+					);
+				if (acceptedQuote && acceptedQuote.expertSupplierId !== expertSupplierId) {
+					return { kind: 'mismatch' };
+				}
+
 				const requestContractsSnapshot = await transaction.get(
 					requestType === 'work'
 						? contractsRef.where('workRequestId', '==', requestId)
@@ -417,45 +456,50 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 				const allContracts = requestContractsSnapshot.docs.map(
 					(doc) => doc.data() as Contract
 				);
-
-				// If acceptance committed first, only the accepted provider may
-				// create the draft. A request that reached contracted without an
-				// accepted quote keeps the legacy behavior.
-				const requestDoc = await transaction.get(requestCollection.getDocumentRef(requestId));
-				const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest | undefined;
-				if (currentRequest?.status === 'contracted') {
-					const quoteSnapshot = await transaction.get(quotesDB.getCollectionRef());
-					const acceptedQuote = quoteSnapshot.docs
-						.map((doc) => doc.data() as Quote)
-						.find(
-							(quote) =>
-								quote.requestId === requestId &&
-								quote.requestType === requestType &&
-								quote.status === 'accepted'
-						);
-					if (acceptedQuote && acceptedQuote.expertSupplierId !== expertSupplierId) {
-						return { kind: 'mismatch' };
-					}
-				}
-
-				const activeContract = allContracts.find((contract) => {
-					const isForSameRequest =
-						(requestType === 'work' && contract.workRequestId === requestId) ||
-						(requestType === 'material' && contract.materialRequestId === requestId);
-					const isActive = !['cancelled', 'terminated'].includes(contract.status);
-					return isForSameRequest && isActive;
-				});
+				const activeContract = allContracts.find(
+					(contract) => !['cancelled', 'terminated'].includes(contract.status)
+				);
 				if (activeContract) {
+					transaction.update(requestCollection.getDocumentRef(requestId), {
+						activeContractId: activeContract.id,
+						updatedAt: now
+					});
 					return { kind: 'conflict', contract: activeContract };
 				}
 
+				// Two concurrent creations can both miss each other in the query
+				// above because Firestore queries are not part of the transaction
+				// read set for inserts. The request document is, so use its
+				// activeContractId as the per-request award lock.
+				if (currentRequest.activeContractId) {
+					const lockedDoc = await transaction.get(
+						contractsDB.getDocumentRef(currentRequest.activeContractId)
+					);
+					const locked = lockedDoc.data() as Contract | undefined;
+					if (locked && !['cancelled', 'terminated'].includes(locked.status)) {
+						return { kind: 'conflict', contract: locked };
+					}
+				}
+
 				transaction.create(contractsDB.getDocumentRef(contractId), newContract as Contract);
+				transaction.update(requestCollection.getDocumentRef(requestId), {
+					activeContractId: contractId,
+					updatedAt: now
+				});
 				return { kind: 'created', contract: newContract as Contract };
 			}
 		);
 
 		if (outcome.kind === 'approval') {
 			return res.status(200).json(outcome.contract);
+		}
+		if (outcome.kind === 'missing') {
+			return res.status(404).json({ message: `Linked ${requestType} request not found.` });
+		}
+		if (outcome.kind === 'closed') {
+			return res.status(400).json({
+				message: `The linked ${requestType} request is in '${outcome.status}' status and cannot accept a new contract.`
+			});
 		}
 		if (outcome.kind === 'mismatch') {
 			return res.status(403).json({

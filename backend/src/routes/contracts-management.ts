@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
-import { Contract, ContractComment, Attachment } from '../interfaces';
+import { Contract, ContractComment, Attachment, WorkRequest, MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { FileValidationError, assertFileContentType, uploadEntityAttachment } from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
@@ -10,6 +10,8 @@ import crypto from 'crypto';
 // Initialize databases
 const contractsDB = new FirestoreCollection<Contract>('contracts');
 const usersDB = new FirestoreCollection('users');
+const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
+const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialRequests');
 
 const router = Router();
 
@@ -347,6 +349,24 @@ router.put(
                 return res.status(500).json({ message: 'Failed to update the contract in the database.' });
             }
 
+            // Release the per-request award lock so a cancelled or terminated
+            // contract does not block a replacement draft.
+            if (['cancelled', 'terminated'].includes(newStatus)) {
+                const requestId = updatedContract.workRequestId || updatedContract.materialRequestId;
+                const requestCollection = updatedContract.workRequestId
+                    ? workRequestsDB
+                    : materialRequestsDB;
+                if (requestId) {
+                    const request = await requestCollection.findById(requestId);
+                    if (request?.activeContractId === contractId) {
+                        await requestCollection.update(requestId, {
+                            activeContractId: null,
+                            updatedAt: now
+                        });
+                    }
+                }
+            }
+
             // --- Chat Notification Logic ---
             await sendSystemMessage(
                 updatedContract.customerId,
@@ -360,7 +380,7 @@ router.put(
             console.error('Error updating contract status:', error);
             const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
             res
-                .status(error instanceof FileValidationError ? 400 : 500)
+                .status(500)
                 .json({ message: 'Failed to update contract status.', error: errorMessage });
         }
     }

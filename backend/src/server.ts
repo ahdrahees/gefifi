@@ -1,5 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import { getAppOrigins } from './allowed-origins';
 import dotenv from 'dotenv';
 import path from 'path';
 import multer from 'multer';
@@ -90,31 +91,7 @@ const corsOptions = {
 		// Allow requests with no origin (mobile apps, curl, etc.)
 		if (!origin) return callback(null, true);
 
-		// Development origins
-		const developmentOrigins = [
-			'http://localhost:5173',
-			'http://localhost:3000',
-			'http://127.0.0.1:5173',
-			'http://127.0.0.1:3000'
-		];
-
-		// Production origins - from environment variables or hardcoded
-		const productionOrigins = [
-			// Add your production frontend URL here, e.g.:
-			'https://gefifi.at0.app'
-			// 'https://your-app-name.web.app', // If using Firebase Hosting
-		];
-
-		// Add origins from environment variable (comma-separated)
-		if (process.env.ALLOWED_ORIGINS) {
-			const envOrigins = process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim());
-			productionOrigins.push(...envOrigins);
-		}
-
-		const allowedOrigins =
-			process.env.NODE_ENV === 'production'
-				? productionOrigins
-				: [...developmentOrigins, ...productionOrigins];
+		const allowedOrigins = getAppOrigins();
 
 		// Check if origin is allowed
 		if (allowedOrigins.includes(origin)) {

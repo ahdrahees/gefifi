@@ -1,6 +1,6 @@
 // Street-level words that should never be shown as a coarse locality.
 const STREET_DETAIL =
-	/\b(street|road|avenue|lane|drive|court|place|block|plot|flats?|apartments?|floor|buildings?|bungalows?|houses?|near|opposite|behind|beside)\b/i;
+	/\b(street|road|avenue|lane|drive|court|place|block|plot|flats?|apartments?|floor|buildings?|bungalows?|houses?|near|opposite|behind|beside|acres?|layout|enclave|residency|residences|society|complex|villas?|heights|greens|gardens?|estates?|homes?|towers?|resorts?)\b/i;
 
 /**
  * Returns a coarse locality for providers who have not been invited yet.
@@ -17,7 +17,9 @@ export function coarseLocation(value: string | undefined): string {
 		.split(',')
 		.map((part) => part.trim())
 		.filter(Boolean);
-	if (parts.length < 2) return '';
+	// A third segment is usually a building, society, or landmark rather than
+	// a verified city. Only the two-part "address, locality" form is safe.
+	if (parts.length !== 2) return '';
 
 	const candidate = parts[parts.length - 1];
 	if (candidate.length < 2 || candidate.length > 40) return '';

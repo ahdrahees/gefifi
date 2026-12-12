@@ -975,7 +975,7 @@ for (const spec of workSpecs) {
 		status: spec.status,
 		createdAt: iso(-spec.daysAgo),
 		updatedAt: iso(-(spec.updatedDaysAgo ?? Math.max(0, spec.daysAgo - 1))),
-		interestedExperts: experts,
+		interestedExperts: [...new Set(experts)],
 		invitedExperts: spec.invited ?? [],
 		quotes: [],
 		expirationDate: spec.expirationDays !== undefined ? dateOnly(spec.expirationDays) : undefined,
@@ -1458,7 +1458,7 @@ for (const spec of materialSpecs) {
 		status: spec.status,
 		createdAt: iso(-spec.daysAgo),
 		updatedAt: iso(-(spec.updatedDaysAgo ?? Math.max(0, spec.daysAgo - 1))),
-		interestedSuppliers: suppliers,
+		interestedSuppliers: [...new Set(suppliers)],
 		invitedSuppliers: spec.invited ?? [],
 		quotes: [],
 		approvalId: spec.approvalId
@@ -2097,7 +2097,7 @@ export const extraApprovals = [
 	),
 	approval(
 		'approval-extra-quotes-tiles',
-		'local-customer',
+		'local-customer-priya',
 		'quote',
 		'claimed',
 		'/requests/wr-extra-bathroom-tiles',
@@ -2106,7 +2106,7 @@ export const extraApprovals = [
 	),
 	approval(
 		'approval-extra-contract-kitchen',
-		'local-customer',
+		'local-customer-sanjay',
 		'contract',
 		'completed',
 		'/contracts/ct-wr-extra-modular-kitchen',

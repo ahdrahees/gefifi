@@ -153,16 +153,22 @@
 					request.requestType === 'work'
 						? Boolean(request.interestedExperts?.includes(user.id))
 						: Boolean(request.interestedSuppliers?.includes(user.id));
+				const hasRelationship =
+					request.requestType === 'work'
+						? alreadyInterested || Boolean(request.invitedExperts?.includes(user.id))
+						: alreadyInterested || Boolean(request.invitedSuppliers?.includes(user.id));
+
+				const rawLocation =
+					request.requestType === 'work' ? request.location : request.deliveryLocation;
 
 				return {
 					key,
 					id: request.id,
 					type: request.requestType,
 					title: request.title || 'Untitled request',
-					location:
-						coarseLocation(
-							request.requestType === 'work' ? request.location : request.deliveryLocation
-						) || 'Location shared after interest',
+					location: hasRelationship
+						? rawLocation
+						: coarseLocation(rawLocation) || 'Location shared after interest',
 					value:
 						request.requestType === 'work'
 							? formatMoney(request.expectedCost)
@@ -239,12 +245,6 @@
 		const count = items?.length ?? 0;
 		return `${count} ${count === 1 ? 'item' : 'items'}`;
 	}
-
-	/**
-	 * Feeds are browsable before any interest or contract exists. Show the
-	 * city/area segment rather than a full residential address until the
-	 * provider has a relationship with the request.
-	 */
 
 	function requestStatusVariant(status: string): BadgeVariant {
 		const variants: Record<string, BadgeVariant> = {

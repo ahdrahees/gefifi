@@ -37,6 +37,13 @@ const firestoreValue = (value: unknown): unknown => {
 	if ('booleanValue' in typed) return typed.booleanValue;
 	if ('integerValue' in typed) return Number(typed.integerValue);
 	if ('doubleValue' in typed) return typed.doubleValue;
+	if ('nullValue' in typed) return null;
+	if ('timestampValue' in typed) return typed.timestampValue;
+	if ('referenceValue' in typed) return typed.referenceValue;
+	if ('arrayValue' in typed) {
+		const values = (typed.arrayValue as { values?: unknown[] })?.values ?? [];
+		return values.map(firestoreValue);
+	}
 	if ('mapValue' in typed) {
 		const fields = (typed.mapValue as { fields?: Record<string, unknown> })?.fields ?? {};
 		return Object.fromEntries(
@@ -84,7 +91,7 @@ function mintDevToken(user: DevUser, secret: string): string {
 		phoneNumber: user.phoneNumber ?? '',
 		userType: user.userType,
 		iat: now,
-		exp: now + 2 * 24 * 60 * 60
+		exp: now + 24 * 60 * 60
 	};
 	const header = encodeBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
 	const body = encodeBase64Url(JSON.stringify(payload));
@@ -135,7 +142,16 @@ async function listSeededUsers(config: {
 		.sort((a, b) => order[a.userType] - order[b.userType] || a.name.localeCompare(b.name));
 }
 
-function isAllowedDevLoginClient(req: { socket: { remoteAddress?: string } }): boolean {
+function isAllowedDevLoginClient(req: {
+	socket: { remoteAddress?: string };
+	headers?: Record<string, string | string[] | undefined>;
+}): boolean {
+	// A local reverse proxy or tunnel would make every remote request look
+	// like loopback. Refuse forwarded traffic; the endpoint is explicitly for
+	// direct local/Tailscale access only.
+	if (req.headers?.['x-forwarded-for'] || req.headers?.['forwarded'] || req.headers?.['x-real-ip']) {
+		return false;
+	}
 	const address = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
 	if (address === '127.0.0.1' || address === '::1') {
 		return true;
@@ -145,6 +161,7 @@ function isAllowedDevLoginClient(req: { socket: { remoteAddress?: string } }): b
 }
 
 function devTestLoginPlugin(): Plugin {
+	const enabled = ['1', 'true'].includes((process.env.DEV_TEST_LOGIN ?? '').toLowerCase());
 	return {
 		name: 'gefifi-dev-test-login',
 		apply: 'serve',
@@ -160,9 +177,15 @@ function devTestLoginPlugin(): Plugin {
 					res.end(JSON.stringify(body));
 				};
 
+				if (!enabled) {
+					return send(404, {
+						message: 'Dev test login is disabled. Set DEV_TEST_LOGIN=1 to enable it.'
+					});
+				}
+
 				if (!isAllowedDevLoginClient(req)) {
 					return send(403, {
-						message: 'Dev test login is only available from this machine or Tailscale.'
+						message: 'Dev test login is only available from direct local or Tailscale access.'
 					});
 				}
 
@@ -187,8 +210,21 @@ function devTestLoginPlugin(): Plugin {
 					if (req.method === 'POST' && requestUrl.startsWith('/__dev-test/login')) {
 						let raw = '';
 						for await (const chunk of req) raw += chunk;
-						const parsed = raw ? (JSON.parse(raw) as { userId?: unknown }) : {};
-						const userId = typeof parsed.userId === 'string' ? parsed.userId : '';
+						let parsed: unknown = {};
+						if (raw) {
+							try {
+								parsed = JSON.parse(raw);
+							} catch {
+								return send(400, { message: 'Invalid JSON body.' });
+							}
+						}
+						if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+							return send(400, { message: 'Invalid JSON body.' });
+						}
+						const userId =
+							typeof (parsed as { userId?: unknown }).userId === 'string'
+								? ((parsed as { userId: string }).userId)
+								: '';
 						const users = await listSeededUsers(config);
 						const user = users.find((candidate) => candidate.id === userId);
 						if (!user) return send(404, { message: 'Dev test user not found.' });

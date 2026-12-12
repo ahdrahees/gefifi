@@ -93,6 +93,7 @@ export interface WorkRequest extends Identifiable {
 	invitedExperts?: string[]; // Array of expert User IDs directly invited by customer
 	// invitedSuppliers?: string[]; // Array of supplier User IDs directly invited by customer
 	quotes?: string[]; // Array of quote IDs
+	activeContractId?: string | null; // Serializes contract creation per request
 	approvalId?: string; // Agent approval card that created this request (idempotency)
 }
 
@@ -129,6 +130,7 @@ export interface MaterialRequest extends Identifiable {
 	interestedSuppliers?: string[]; // List of supplier User IDs who showed interest
 	invitedSuppliers?: string[]; // List of supplier User IDs directly invited by customer
 	quotes?: string[]; // Array of quote IDs
+	activeContractId?: string | null; // Serializes contract creation per request
 	approvalId?: string; // Agent approval card that created this request (idempotency)
 }
 

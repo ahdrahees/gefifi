@@ -30,13 +30,31 @@
 	} = $props();
 
 	let mainElement: HTMLElement | undefined;
+	let currentHistoryKey = '';
+	let restoreFrame = 0;
+	let restoreTimer: ReturnType<typeof setTimeout> | undefined;
 	const SCROLL_PREFIX = 'gefifi:main-scroll:';
+
+	function randomKey(): string {
+		if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+			return crypto.randomUUID();
+		}
+		const bytes = new Uint8Array(16);
+		if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+			crypto.getRandomValues(bytes);
+		} else {
+			for (let index = 0; index < bytes.length; index += 1) {
+				bytes[index] = Math.floor(Math.random() * 256);
+			}
+		}
+		return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	}
 
 	function historyKey(): string {
 		const state = (history.state ?? {}) as Record<string, unknown>;
 		let key = typeof state.__gefifiScrollKey === 'string' ? state.__gefifiScrollKey : '';
 		if (!key) {
-			key = crypto.randomUUID();
+			key = randomKey();
 			history.replaceState({ ...state, __gefifiScrollKey: key }, '');
 		}
 		return key;
@@ -59,21 +77,44 @@
 		}
 	}
 
+	function restoreScroll(key: string, top: number): void {
+		if (restoreFrame) cancelAnimationFrame(restoreFrame);
+		if (restoreTimer) clearTimeout(restoreTimer);
+		let attempts = 0;
+
+		const run = () => {
+			if (!mainElement || historyKey() !== key) return;
+			mainElement.scrollTo({ top });
+			const maxTop = Math.max(0, mainElement.scrollHeight - mainElement.clientHeight);
+			if (top > maxTop && attempts < 10) {
+				attempts += 1;
+				// Content may still be loading (skeletons clamp the scroll height).
+				restoreTimer = setTimeout(() => requestAnimationFrame(run), 100);
+			}
+		};
+
+		restoreFrame = requestAnimationFrame(() => requestAnimationFrame(run));
+	}
+
 	// SvelteKit restores window scroll, but this shell scrolls <main>. Store
 	// positions per history entry so two visits to the same URL stay distinct.
-	beforeNavigate(({ from }) => {
+	beforeNavigate(({ from, type }) => {
 		if (!from || !mainElement) return;
+		if (type === 'popstate') {
+			// history.state already points at the destination on popstate. Save
+			// against the entry we are leaving, not the one we are entering.
+			if (currentHistoryKey) saveScroll(currentHistoryKey, mainElement.scrollTop);
+			return;
+		}
 		saveScroll(historyKey(), mainElement.scrollTop);
 	});
 
 	afterNavigate(({ from, to, type }) => {
 		if (!mainElement || !to) return;
 		const key = historyKey();
+		currentHistoryKey = key;
 		if (type === 'popstate') {
-			const saved = readScroll(key);
-			requestAnimationFrame(() => {
-				mainElement?.scrollTo({ top: saved });
-			});
+			restoreScroll(key, readScroll(key));
 			return;
 		}
 		// In-page updates (tabs, sections with noScroll) keep their position.

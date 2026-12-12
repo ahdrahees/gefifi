@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { Request, Response, NextFunction } from 'express';
 import { User } from './interfaces'; // Assuming User interface is in interfaces.ts
+import { isUserType } from './user-type';
 
 // Ensure JWT_SECRET is loaded from .env (server.ts already handles dotenv.config())
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -133,7 +134,7 @@ export const authenticateToken = (
 			payload.purpose !== undefined ||
 			typeof payload.id !== 'string' ||
 			!payload.id ||
-			(userType !== 'customer' && userType !== 'expert' && userType !== 'supplier')
+			!isUserType(userType)
 		) {
 			return res.status(403).json({ message: 'Invalid session token.' });
 		}
