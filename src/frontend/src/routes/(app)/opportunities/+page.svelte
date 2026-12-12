@@ -54,6 +54,7 @@
 	import { formatDate, formatMoney, formatRelativeTime, formatStatus } from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
 	import type { MaterialRequest, WorkRequest } from '$lib/types';
+	import { coarseLocation } from '$lib/utils/location';
 
 	type RequestType = 'work' | 'material';
 
@@ -158,9 +159,10 @@
 					id: request.id,
 					type: request.requestType,
 					title: request.title || 'Untitled request',
-					location: coarseLocation(
-						request.requestType === 'work' ? request.location : request.deliveryLocation
-					),
+					location:
+						coarseLocation(
+							request.requestType === 'work' ? request.location : request.deliveryLocation
+						) || 'Location shared after interest',
 					value:
 						request.requestType === 'work'
 							? formatMoney(request.expectedCost)
@@ -243,15 +245,6 @@
 	 * city/area segment rather than a full residential address until the
 	 * provider has a relationship with the request.
 	 */
-	function coarseLocation(value: string | undefined): string {
-		const trimmed = value?.trim() ?? '';
-		if (!trimmed) return '—';
-		const parts = trimmed
-			.split(',')
-			.map((part) => part.trim())
-			.filter(Boolean);
-		return parts.length > 1 ? parts[parts.length - 1] : 'Location shared after interest';
-	}
 
 	function requestStatusVariant(status: string): BadgeVariant {
 		const variants: Record<string, BadgeVariant> = {

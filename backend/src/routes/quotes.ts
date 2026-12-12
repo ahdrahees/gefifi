@@ -97,10 +97,7 @@ function isQuotingStatus(requestType: 'work' | 'material', status: string): bool
  * after the status write succeeded but the chat write failed can deliver the
  * missing message without duplicating one already saved.
  */
-async function sendQuoteStatusNotification(
-	quote: Quote,
-	status: Quote['status']
-): Promise<void> {
+async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']): Promise<void> {
 	if (!quote.chatId) return;
 	const messageId = `quote-status-${quote.id}-${status}`;
 	const existing = await chatsDB.findByIdInSubcollection<Message>(
@@ -171,7 +168,6 @@ async function sendQuoteStatusNotification(
 		updatedAt: timestamp
 	});
 }
-
 
 // Helper function to validate user access to request
 async function validateRequestAccess(
@@ -381,9 +377,7 @@ router.post(
 
 			if (publishOutcome === 'conflict') {
 				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
-				return res
-					.status(409)
-					.json({ message: 'This request is no longer accepting new quotes.' });
+				return res.status(409).json({ message: 'This request is no longer accepting new quotes.' });
 			}
 
 			// Send system message for non-chat quote submissions
@@ -801,8 +795,7 @@ router.put(
 				const now = new Date().toISOString();
 
 				type AcceptanceOutcome =
-					| { kind: 'accepted' }
-					| { kind: 'conflict'; status: number; message: string };
+					{ kind: 'accepted' } | { kind: 'conflict'; status: number; message: string };
 
 				// The winning quote, the request transition, and the rejection of
 				// every other live or previously accepted sibling commit together.
@@ -814,6 +807,12 @@ router.put(
 							requestRef.getDocumentRef(existingQuote.requestId)
 						);
 						const quoteDoc = await transaction.get(quotesDB.getDocumentRef(quoteId));
+						// Firestore requires every read before the first write. Read
+						// the sibling quotes up front because they decide the cleanup
+						// writes below.
+						const quoteSnapshot = await transaction.get(
+							quotesDB.getCollectionRef().where('requestId', '==', existingQuote.requestId)
+						);
 						if (!requestDoc.exists) {
 							return { kind: 'conflict', status: 404, message: 'Linked request not found' };
 						}
@@ -829,15 +828,11 @@ router.put(
 						const currentQuote = quoteDoc.data() as Quote;
 
 						if (isAcceptRetry) {
-							if (
-								currentRequest.status !== 'contracted' ||
-								currentQuote.status !== 'accepted'
-							) {
+							if (currentRequest.status !== 'contracted' || currentQuote.status !== 'accepted') {
 								return {
 									kind: 'conflict',
 									status: 409,
-									message:
-										'This request has moved on from that acceptance. Refresh the quote list.'
+									message: 'This request has moved on from that acceptance. Refresh the quote list.'
 								};
 							}
 						} else {
@@ -845,8 +840,7 @@ router.put(
 								return {
 									kind: 'conflict',
 									status: 409,
-									message:
-										'Another quote was accepted for this request. Refresh the quote list.'
+									message: 'Another quote was accepted for this request. Refresh the quote list.'
 								};
 							}
 							if (!['submitted', 'under_review'].includes(currentQuote.status)) {
@@ -869,8 +863,7 @@ router.put(
 							const activeContract = contractsSnapshot.docs
 								.map((doc) => doc.data() as Contract)
 								.find(
-									(contract: Contract) =>
-										!['cancelled', 'terminated'].includes(contract.status)
+									(contract: Contract) => !['cancelled', 'terminated'].includes(contract.status)
 								);
 							if (
 								activeContract &&
@@ -897,9 +890,6 @@ router.put(
 						// A reopened request may still hold an old accepted quote.
 						// Reject that quote with the live siblings so exactly one
 						// current award remains.
-						const quoteSnapshot = await transaction.get(
-							quotesDB.getCollectionRef().where('requestId', '==', existingQuote.requestId)
-						);
 						for (const doc of quoteSnapshot.docs) {
 							const sibling = doc.data() as Quote;
 							if (
@@ -927,7 +917,6 @@ router.put(
 			}
 
 			await sendQuoteStatusNotification(existingQuote, nextStatus);
-
 
 			res.json({
 				message: 'Quote status updated successfully',
@@ -1067,8 +1056,7 @@ router.post(
 			// revised in one transaction. If the parent was accepted meanwhile,
 			// the whole revision is refused; a revision can never overwrite an
 			// accepted quote or leave a half-linked child.
-			const requestRef =
-				existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
+			const requestRef = existingQuote.requestType === 'work' ? workRequestsDB : materialRequestsDB;
 			const revisionOutcome = await getFirestoreClient().runTransaction(
 				async (transaction): Promise<'created' | 'conflict'> => {
 					const requestDoc = await transaction.get(
@@ -1098,7 +1086,6 @@ router.post(
 					return 'created';
 				}
 			);
-
 
 			if (revisionOutcome === 'conflict') {
 				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
@@ -1147,10 +1134,7 @@ router.delete(
 
 			// Delete atomically only while the quote is not accepted. A
 			// concurrent acceptance and delete then have one clear winner.
-			const deleted = await quotesDB.deleteIf(
-				quoteId,
-				(current) => current.status !== 'accepted'
-			);
+			const deleted = await quotesDB.deleteIf(quoteId, (current) => current.status !== 'accepted');
 			if (!deleted) {
 				return res
 					.status(409)
@@ -1308,9 +1292,7 @@ router.post(
 
 			if (publishOutcome === 'conflict') {
 				await Promise.allSettled(uploadedFilePaths.map((filePath) => deleteUploadedFile(filePath)));
-				return res
-					.status(409)
-					.json({ message: 'This request is no longer accepting new quotes.' });
+				return res.status(409).json({ message: 'This request is no longer accepting new quotes.' });
 			}
 
 			// Create quote message in chat (QuoteMessage type)

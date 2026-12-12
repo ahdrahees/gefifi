@@ -129,6 +129,7 @@
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
 	import { safeUrl } from '$lib/safeUrl';
+	import { coarseLocation } from '$lib/utils/location';
 	import type {
 		AuthUser,
 		Chat,
@@ -468,22 +469,14 @@
 			userId
 		);
 	});
-	function coarseLocation(value: string): string {
-		const trimmed = value.trim();
-		if (!trimmed) return '';
-		const parts = trimmed
-			.split(',')
-			.map((part) => part.trim())
-			.filter(Boolean);
-		return parts.length > 1 ? parts[parts.length - 1] : 'Location shared after interest';
-	}
-
 	const locationLabel = $derived.by(() => {
 		if (!location) return 'Location not set';
 		// Providers who have not expressed interest get the area/city, not the
 		// full residential address. Customers and invited/interested providers
 		// continue to see the complete location.
-		if (isProvider && !providerIsInvited) return coarseLocation(location);
+		if (isProvider && !providerIsInvited) {
+			return coarseLocation(location) || 'Location shared after interest';
+		}
 		return location;
 	});
 	const requestAcceptsNewQuotes = $derived.by(() => {
