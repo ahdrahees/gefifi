@@ -128,6 +128,7 @@
 		formatStatus
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
+	import { buildStatusActions, selectedProviderId, type StatusAction } from '$lib/requests/status-actions';
 	import { safeUrl } from '$lib/safeUrl';
 	import { coarseLocation } from '$lib/utils/location';
 	import type {
@@ -255,123 +256,15 @@
 	const title = $derived(request?.title?.trim() || 'Untitled request');
 	const status = $derived(request?.status ?? '');
 	const statusVariant = $derived(requestStatusVariant(status));
-	type StatusAction = {
-		value: string;
-		label: string;
-		description: string;
-		destructive?: boolean;
-	};
-	const statusActions = $derived.by((): StatusAction[] => {
-		const userType = authState.user?.userType;
-		if (!request || !requestType || !userType) return [];
-
-		const acceptedQuoteProviderId = quotes.find(
-			(quote) => quote.status === 'accepted'
-		)?.expertSupplierId;
-		const signedContractProviderId =
-			contract &&
-			['signed', 'in_progress', 'completed', 'disputed'].includes(contract.status)
-				? contract.expertSupplierId
-				: undefined;
-		const selectedProviderId = acceptedQuoteProviderId ?? signedContractProviderId;
-
-		const actions: StatusAction[] = [];
-		const add = (action: StatusAction) => {
-			if (!actions.some((candidate) => candidate.value === action.value)) {
-				actions.push(action);
-			}
-		};
-
-		if (requestType === 'work') {
-			if (userType === 'customer') {
-				if (['open', 'in_discussion', 'awaiting_quotes'].includes(status)) {
-					add({
-						value: 'cancelled',
-						label: 'Cancel request',
-						description: 'This closes the request and stops new quotes. It cannot be undone.',
-						destructive: true
-					});
-				}
-				if (status === 'in_progress') {
-					add({
-						value: 'completed',
-						label: 'Accept completion',
-						description: 'This marks the work as completed and closes the active request.'
-					});
-					add({
-						value: 'disputed',
-						label: 'Report an issue',
-						description: 'This pauses completion and marks the request as disputed.'
-					});
-				}
-			}
-
-			if (userType === 'expert' && selectedProviderId === authState.user?.id) {
-				if (status === 'contracted') {
-					add({
-						value: 'in_progress',
-						label: 'Start work',
-						description: 'This tells the customer that work has started.'
-					});
-				}
-				if (status === 'in_progress') {
-					add({
-						value: 'completed',
-						label: 'Mark work completed',
-						description: 'This asks the customer to review and accept the completed work.'
-					});
-					add({
-						value: 'disputed',
-						label: 'Report an issue',
-						description: 'This pauses completion and marks the request as disputed.'
-					});
-				}
-			}
-		}
-
-		if (requestType === 'material') {
-			if (userType === 'customer') {
-				if (['open', 'quoting', 'contracted'].includes(status)) {
-					add({
-						value: 'cancelled',
-						label: 'Cancel request',
-						description: 'This closes the material request and stops further quotes or delivery.'
-					});
-				}
-				if (status === 'contracted') {
-					add({
-						value: 'completed',
-						label: 'Mark received',
-						description: 'This marks the materials as received and completes the request.'
-					});
-				}
-			}
-
-			if (userType === 'supplier' && selectedProviderId === authState.user?.id) {
-				if (status === 'ordered') {
-					add({
-						value: 'contracted',
-						label: 'Accept order',
-						description: 'This confirms that you will fulfil the material order.'
-					});
-				}
-				if (status === 'contracted') {
-					add({
-						value: 'completed',
-						label: 'Mark delivered',
-						description: 'This marks the order as delivered and asks the customer to confirm.'
-					});
-					add({
-						value: 'cancelled',
-						label: 'Cancel order',
-						description: 'This closes the material request and stops delivery.'
-					});
-				}
-			}
-		}
-
-		return actions;
-	});
+	const statusActions = $derived(
+		buildStatusActions({
+			requestType,
+			status,
+			userType: authState.user?.userType,
+			userId: authState.user?.id,
+			selectedProviderId: selectedProviderId(quotes, contract)
+		})
+	);
 	const location = $derived(
 		requestType === 'work'
 			? workRequest?.location?.trim() || ''

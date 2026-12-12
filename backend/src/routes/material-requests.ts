@@ -1,9 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { agentApprovalsDB, contractsDB, quotesDB } from '../data';
-import { Contract, MaterialRequest } from '../interfaces';
+import { MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
+import { isSelectedProviderFrom } from './shared/provider-selection';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -20,26 +21,9 @@ async function isSelectedProvider(
 	requestType: 'work' | 'material',
 	userId: string
 ): Promise<boolean> {
-	const acceptedQuote = (await quotesDB.getAll()).find(
-		(quote) =>
-			quote.requestId === requestId &&
-			quote.requestType === requestType &&
-			quote.status === 'accepted'
-	);
-	if (acceptedQuote) return acceptedQuote.expertSupplierId === userId;
-
-	const signedContract = (await contractsDB.getAll()).find((contract) => {
-		const linkedRequestId =
-			requestType === 'work' ? contract.workRequestId : contract.materialRequestId;
-		return (
-			linkedRequestId === requestId &&
-			contract.expertSupplierId === userId &&
-			['signed', 'in_progress', 'completed', 'disputed'].includes(contract.status)
-		);
-	});
-	return Boolean(signedContract);
+	const [quotes, contracts] = await Promise.all([quotesDB.getAll(), contractsDB.getAll()]);
+	return isSelectedProviderFrom(requestId, requestType, userId, quotes, contracts);
 }
-
 
 /**
  * Quantities are free-form strings with units ("5 bags", "500 ft"). Validate
