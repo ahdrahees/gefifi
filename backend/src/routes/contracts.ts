@@ -13,6 +13,7 @@ import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { uploadEntityAttachment } from '../file-storage';
 import { sendSystemMessage } from './shared/system-messages';
 import { attachmentUpload } from './shared/middleware';
+import { acquireKeyLock } from './shared/keyed-lock';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -223,7 +224,9 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 			// Accepting a quote moves the request to 'contracted' before the
 			// contract record exists. Allow that state; the existing active
 			// contract check below still prevents duplicates.
-			if (!['open', 'in_discussion', 'awaiting_quotes', 'contracted'].includes(workRequest.status)) {
+			if (
+				!['open', 'in_discussion', 'awaiting_quotes', 'contracted'].includes(workRequest.status)
+			) {
 				return res.status(400).json({
 					message: `Work request must be in 'open', 'in_discussion', 'awaiting_quotes', or 'contracted' status to create a contract. Current status: ${workRequest.status}`
 				});
@@ -337,76 +340,94 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 			});
 		}
 
-		// Check for existing active contracts
-		const allContracts = await contractsDB.getAll();
-		const existingActiveContract = allContracts.find((contract: any) => {
-			const isForSameRequest =
-				(requestType === 'work' && contract.workRequestId === requestId) ||
-				(requestType === 'material' && contract.materialRequestId === requestId);
-			const isActive = !['cancelled', 'terminated'].includes(contract.status);
-			return isForSameRequest && isActive;
-		});
-
-		if (existingActiveContract) {
-			return res.status(409).json({
-				message: `An active contract already exists for this ${requestType} request. Contract ID: ${existingActiveContract.id}`
-			});
-		}
-		const now = new Date().toISOString();
-		const contractId = approvalId || crypto.randomUUID();
-
-		const initialCustomerSigned = false;
-		const initialExpertSupplierSigned = false;
-		const initialStatus: Contract['status'] = 'draft';
-
-		// Construct contract object with all fields
-		const newContract: Partial<Contract> = {
-			id: contractId,
-			customerId,
-			expertSupplierId,
-			workDetails,
-			agreementSummary,
-			contractDate: contractDate || now,
-			customerSigned: initialCustomerSigned,
-			expertSupplierSigned: initialExpertSupplierSigned,
-			requestType: requestType,
-			contractType: contractType,
-			status: initialStatus,
-			createdAt: now,
-			updatedAt: now
-		};
-
-		// Add optional financial fields if provided
-		if (totalAmount !== undefined) newContract.totalAmount = totalAmount;
-		if (paymentTerms) newContract.paymentTerms = paymentTerms;
-		if (advanceAmount !== undefined) newContract.advanceAmount = advanceAmount;
-
-		// Add optional timeline fields if provided
-		if (startDate) newContract.startDate = startDate;
-		if (expectedCompletionDate) newContract.expectedCompletionDate = expectedCompletionDate;
-
-		// Add optional legal fields if provided
-		if (termsAndConditions) newContract.termsAndConditions = termsAndConditions;
-		if (warrantyPeriod) newContract.warrantyPeriod = warrantyPeriod;
-		if (cancellationPolicy) newContract.cancellationPolicy = cancellationPolicy;
-
-		if (workRequestId) newContract.workRequestId = workRequestId;
-		if (materialRequestId) newContract.materialRequestId = materialRequestId;
-		if (approvalId) newContract.approvalId = approvalId;
-
-		console.log(
-			'[POST /api/contracts] Attempting to create contract with data:',
-			JSON.stringify(newContract, null, 2)
-		);
+		// Serialize the active-contract check and the create. Without this,
+		// two simultaneous drafts both pass the check and create duplicates.
+		const release = await acquireKeyLock(`contract:${requestType}:${requestId}`);
 		let createdContract: Contract;
-		if (approvalId) {
-			const result = await contractsDB.createIfAbsent(newContract as Contract);
-			if (!result.created) {
-				return res.status(200).json(result.item);
+		try {
+			// A retried agent approval must return the already-created draft,
+			// including when two tabs retry at the same time.
+			if (approvalId) {
+				const existingByApproval = (await contractsDB.getAll()).find(
+					(contract) => contract.approvalId === approvalId
+				);
+				if (existingByApproval) {
+					return res.status(200).json(existingByApproval);
+				}
 			}
-			createdContract = result.item;
-		} else {
-			createdContract = await contractsDB.create(newContract as Contract);
+
+			// Check for existing active contracts
+			const allContracts = await contractsDB.getAll();
+			const existingActiveContract = allContracts.find((contract: any) => {
+				const isForSameRequest =
+					(requestType === 'work' && contract.workRequestId === requestId) ||
+					(requestType === 'material' && contract.materialRequestId === requestId);
+				const isActive = !['cancelled', 'terminated'].includes(contract.status);
+				return isForSameRequest && isActive;
+			});
+
+			if (existingActiveContract) {
+				return res.status(409).json({
+					message: `An active contract already exists for this ${requestType} request. Contract ID: ${existingActiveContract.id}`
+				});
+			}
+			const now = new Date().toISOString();
+			const contractId = approvalId || crypto.randomUUID();
+
+			const initialCustomerSigned = false;
+			const initialExpertSupplierSigned = false;
+			const initialStatus: Contract['status'] = 'draft';
+
+			// Construct contract object with all fields
+			const newContract: Partial<Contract> = {
+				id: contractId,
+				customerId,
+				expertSupplierId,
+				workDetails,
+				agreementSummary,
+				contractDate: contractDate || now,
+				customerSigned: initialCustomerSigned,
+				expertSupplierSigned: initialExpertSupplierSigned,
+				requestType: requestType,
+				contractType: contractType,
+				status: initialStatus,
+				createdAt: now,
+				updatedAt: now
+			};
+
+			// Add optional financial fields if provided
+			if (totalAmount !== undefined) newContract.totalAmount = totalAmount;
+			if (paymentTerms) newContract.paymentTerms = paymentTerms;
+			if (advanceAmount !== undefined) newContract.advanceAmount = advanceAmount;
+
+			// Add optional timeline fields if provided
+			if (startDate) newContract.startDate = startDate;
+			if (expectedCompletionDate) newContract.expectedCompletionDate = expectedCompletionDate;
+
+			// Add optional legal fields if provided
+			if (termsAndConditions) newContract.termsAndConditions = termsAndConditions;
+			if (warrantyPeriod) newContract.warrantyPeriod = warrantyPeriod;
+			if (cancellationPolicy) newContract.cancellationPolicy = cancellationPolicy;
+
+			if (workRequestId) newContract.workRequestId = workRequestId;
+			if (materialRequestId) newContract.materialRequestId = materialRequestId;
+			if (approvalId) newContract.approvalId = approvalId;
+
+			console.log(
+				'[POST /api/contracts] Attempting to create contract with data:',
+				JSON.stringify(newContract, null, 2)
+			);
+			if (approvalId) {
+				const result = await contractsDB.createIfAbsent(newContract as Contract);
+				if (!result.created) {
+					return res.status(200).json(result.item);
+				}
+				createdContract = result.item;
+			} else {
+				createdContract = await contractsDB.create(newContract as Contract);
+			}
+		} finally {
+			release();
 		}
 		console.log(
 			'[POST /api/contracts] Successfully created contract in DB, ID:',
