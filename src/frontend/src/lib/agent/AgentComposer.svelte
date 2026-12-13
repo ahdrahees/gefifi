@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { Button } from '@moduix/svelte-tailwind/button';
 	import {
@@ -10,7 +10,6 @@
 	import { Textarea } from '@moduix/svelte-tailwind/textarea';
 	import { toast } from '@moduix/svelte-tailwind/toast';
 	import {
-		FileTextIcon,
 		MicrophoneIcon,
 		PaperclipIcon,
 		PaperPlaneRightIcon,
@@ -18,14 +17,15 @@
 		StopIcon,
 		XIcon
 	} from 'phosphor-svelte';
-	import { formatFileSize } from '$lib/format';
 	import type { AgentContext } from '$lib/agent/types';
 	import { agentUi } from '$lib/agent/agentUi.svelte';
+	import AttachmentPreview from '$lib/components/attachments/AttachmentPreview.svelte';
 	import {
 		createDictation,
 		dictationErrorMessage,
 		type DictationFailure
 	} from '$lib/agent/dictation.svelte';
+	import { watchVirtualKeyboard } from '$lib/utils/virtualKeyboard';
 
 	interface Props {
 		disabled?: boolean;
@@ -78,7 +78,9 @@
 		dictation.syncState();
 	});
 
+	let virtualKeyboard = $state(false);
 	onDestroy(() => dictation.destroy());
+	onMount(() => watchVirtualKeyboard((value) => (virtualKeyboard = value)));
 
 	function showDictationError(failure: DictationFailure) {
 		if (failure.code === 'unsupported') {
@@ -115,10 +117,6 @@
 		agentUi.prefill = '';
 	});
 
-	function removeFile(file: File) {
-		composer.files = composer.files.filter((candidate) => candidate !== file);
-	}
-
 	async function handleSubmit() {
 		const text = composer.message.trim();
 		if (!text || disabled || composer.sending || dictation.isActive) return;
@@ -142,15 +140,23 @@
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+		// Mobile keyboards use Enter for a new line; only the send button submits.
+		if (virtualKeyboard) return;
 		event.preventDefault();
 		void handleSubmit();
 	}
 </script>
 
 <div class="flex flex-col gap-1">
-	<div
-		class="border-hairline bg-surface focus-within:border-mint focus-within:ring-mint/25 rounded-lg border transition-[border-color,box-shadow] focus-within:ring-2"
+	<FileUpload
+		class="border-hairline bg-surface focus-within:border-mint focus-within:ring-mint/25 flex w-full flex-col items-stretch gap-0 rounded-lg border transition-[border-color,box-shadow] focus-within:ring-2"
+		accept={ACCEPTED_FILE_TYPES}
+		maxFiles={5}
+		bind:acceptedFiles={composer.files}
+		disabled={attachmentsDisabled}
 	>
+		<FileUploadHiddenInput />
+
 		<Textarea
 			bind:ref={composer.textarea}
 			bind:value={composer.message}
@@ -163,55 +169,25 @@
 		/>
 
 		{#if composer.files.length > 0}
-			<ul class="flex flex-wrap gap-1.5 px-2 pb-2">
-				{#each composer.files as file (file.name + file.size + file.lastModified)}
-					<li
-						class="border-hairline bg-surface-subtle flex min-w-0 items-center gap-2 rounded-md border px-2 py-1"
-					>
-						<FileTextIcon class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-						<span class="data-value text-ink max-w-[14rem] min-w-0 truncate">{file.name}</span>
-						<span class="caption text-muted-foreground shrink-0">
-							{formatFileSize(file.size)}
-						</span>
-						<Button
-							variant="ghost"
-							size="xs"
-							class="size-7 min-h-0 shrink-0 p-0"
-							onclick={() => removeFile(file)}
-							aria-label={`Remove ${file.name}`}
-						>
-							<XIcon aria-hidden="true" />
-						</Button>
-					</li>
-				{/each}
-			</ul>
+			<AttachmentPreview variant="chips" class="px-2 pb-2" />
 		{/if}
 
 		<div class="border-hairline flex items-center justify-between gap-2 border-t px-2 py-1.5">
 			<div class="flex min-w-0 items-center gap-1">
-				<FileUpload
-					accept={ACCEPTED_FILE_TYPES}
-					maxFiles={5}
-					bind:acceptedFiles={composer.files}
-					disabled={attachmentsDisabled}
-					class="w-auto"
-				>
-					<FileUploadHiddenInput />
-					<FileUploadTrigger>
-						{#snippet asChild(props)}
-							<Button
-								{...props()}
-								type="button"
-								variant="ghost"
-								size="icon-sm"
-								disabled={attachmentsDisabled}
-								aria-label="Attach files"
-							>
-								<PaperclipIcon aria-hidden="true" />
-							</Button>
-						{/snippet}
-					</FileUploadTrigger>
-				</FileUpload>
+				<FileUploadTrigger>
+					{#snippet asChild(props)}
+						<Button
+							{...props()}
+							type="button"
+							variant="ghost"
+							size="icon-sm"
+							disabled={attachmentsDisabled}
+							aria-label="Attach files"
+						>
+							<PaperclipIcon aria-hidden="true" />
+						</Button>
+					{/snippet}
+				</FileUploadTrigger>
 
 				<Button
 					type="button"
@@ -277,14 +253,17 @@
 				<PaperPlaneRightIcon aria-hidden="true" />
 			</Button>
 		</div>
-	</div>
+	</FileUpload>
 
 	<span class="sr-only" aria-live="polite">{dictation.announcement}</span>
 
 	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
-		<p class="caption text-muted-foreground">
-			<span class="hidden [@media(pointer:coarse)]:inline">Tap send to submit</span>
-			<span class="[@media(pointer:coarse)]:hidden">Enter to send · Shift + Enter for a new line</span>
+		<p class="caption text-muted-foreground hidden sm:block">
+			{#if virtualKeyboard}
+				Tap send to submit · Enter for a new line
+			{:else}
+				Enter to send · Shift + Enter for a new line
+			{/if}
 		</p>
 		{#if context?.title}
 			<p class="caption text-muted-foreground min-w-0 truncate">Context: {context.title}</p>

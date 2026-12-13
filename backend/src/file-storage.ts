@@ -155,8 +155,7 @@ function detectSignature(buffer: Buffer): FileSignature | null {
 	if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
 		const brand = buffer.subarray(8, 12).toString('latin1');
 		const boxSize = buffer.length >= 4 ? buffer.readUInt32BE(0) : 0;
-		const boxLimit =
-			boxSize >= 16 ? Math.min(buffer.length, boxSize) : buffer.length;
+		const boxLimit = boxSize >= 16 ? Math.min(buffer.length, boxSize) : buffer.length;
 		const compatibleBrands: string[] = [];
 		for (let offset = 16; offset + 4 <= boxLimit; offset += 4) {
 			compatibleBrands.push(buffer.subarray(offset, offset + 4).toString('latin1'));
@@ -671,9 +670,20 @@ export const uploadAudioFile = async (
 
 	assertFileContentType(file);
 
-	// Generate filename: <messageId>.webm
-	const fileExtension =
-		file.mimetype === 'audio/webm' ? '.webm' : file.mimetype === 'audio/ogg' ? '.ogg' : '.webm';
+	// Generate filename from the normalized MIME type. MediaRecorder appends
+	// codec parameters, and Safari records audio/mp4 rather than WebM.
+	const normalizedMimeType = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+	const extensionByMimeType: Record<string, string> = {
+		'audio/webm': '.webm',
+		'audio/ogg': '.ogg',
+		'audio/mp4': '.m4a',
+		'audio/x-m4a': '.m4a',
+		'audio/mpeg': '.mp3',
+		'audio/mp3': '.mp3',
+		'audio/wav': '.wav',
+		'audio/x-wav': '.wav'
+	};
+	const fileExtension = extensionByMimeType[normalizedMimeType] ?? '.webm';
 	const fileName = `${messageId}${fileExtension}`;
 	const chatFolderPath = `${chatId}/${fileName}`;
 
@@ -715,6 +725,37 @@ export const uploadAudioFile = async (
 };
 
 /**
+ * Local audio does not need a real signed URL. The storage emulator rejects
+ * anonymous reads, so return a same-origin dev route that the backend proxies
+ * with emulator admin credentials. This path is never used in production.
+ */
+export function getLocalAudioUrl(filePath: string): string | null {
+	if (process.env.NODE_ENV === 'production' || !process.env.STORAGE_EMULATOR_HOST) return null;
+
+	const parts = filePath.trim().replace(/^\/+/, '').split('/');
+	if (parts.length !== 2) return null;
+	const [chatId, fileName] = parts;
+	if (!/^[\w-]{1,128}$/.test(chatId)) return null;
+	if (!/^[\w.-]{1,180}$/.test(fileName) || fileName.includes('..')) return null;
+	if (!/\.(webm|ogg|m4a|mp4|mp3|wav)$/i.test(fileName)) return null;
+
+	return `/api/dev/voice/${encodeURIComponent(chatId)}/${encodeURIComponent(fileName)}`;
+}
+
+/**
+ * Streaming URL for the local voice proxy. The emulator treats `Bearer owner`
+ * as an admin request, which bypasses the deny-all production storage rules.
+ */
+export function getLocalAudioObjectUrl(filePath: string): string | null {
+	const host = process.env.STORAGE_EMULATOR_HOST;
+	if (process.env.NODE_ENV === 'production' || !host || !GCS_AUDIO_BUCKET_NAME) return null;
+
+	return `http://${host}/v0/b/${encodeURIComponent(GCS_AUDIO_BUCKET_NAME)}/o/${encodeURIComponent(
+		filePath
+	)}?alt=media`;
+}
+
+/**
  * Generates a signed URL for accessing a private audio file.
  * @param filePath The private GCS path of the audio file.
  * @param expirationMinutes The number of minutes until the URL expires (default: 15).
@@ -724,7 +765,10 @@ export const getSignedAudioUrl = async (
 	filePath: string,
 	expirationMinutes: number = 15
 ): Promise<string> => {
-	// Always use GCS signed URLs (both development and production)
+	const localUrl = getLocalAudioUrl(filePath);
+	if (localUrl) return localUrl;
+
+	// Always use GCS signed URLs in production.
 	const gcsClient = getAudioStorageClient();
 	if (!GCS_AUDIO_BUCKET_NAME) {
 		throw new Error('[FileStorage] GCS_AUDIO_BUCKET_NAME is not set for signed URL generation.');

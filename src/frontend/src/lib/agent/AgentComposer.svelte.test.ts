@@ -531,3 +531,74 @@ describe('AgentComposer dictation', () => {
 		expect(stopB).toHaveBeenCalled();
 	});
 });
+
+describe('AgentComposer keyboard behavior', () => {
+	const originalMatchMedia = window.matchMedia;
+	const originalTouchPoints = navigator.maxTouchPoints;
+
+	function stubMobileKeyboard() {
+		window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+			matches: query === '(pointer: coarse)',
+			media: query,
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		})) as unknown as typeof window.matchMedia;
+		Object.defineProperty(navigator, 'maxTouchPoints', {
+			configurable: true,
+			value: 5
+		});
+	}
+
+	beforeEach(() => {
+		onsubmit.mockReset();
+	});
+
+	afterEach(() => {
+		cleanup();
+		window.matchMedia = originalMatchMedia;
+		Object.defineProperty(navigator, 'maxTouchPoints', {
+			configurable: true,
+			value: originalTouchPoints
+		});
+	});
+
+	it('sends on Enter with a physical keyboard', async () => {
+		renderComposer();
+		const textarea = getTextarea();
+		await fireEvent.input(textarea, { target: { value: 'Desktop line' } });
+
+		const enter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			bubbles: true,
+			cancelable: true
+		});
+		textarea.dispatchEvent(enter);
+
+		expect(enter.defaultPrevented).toBe(true);
+		await waitFor(() => expect(onsubmit).toHaveBeenCalledTimes(1));
+		expect(onsubmit).toHaveBeenCalledWith({ message: 'Desktop line', files: [] });
+	});
+
+	it('inserts a newline on a mobile keyboard and sends from the button', async () => {
+		stubMobileKeyboard();
+		renderComposer();
+		const textarea = getTextarea();
+		await fireEvent.input(textarea, { target: { value: 'Mobile line' } });
+
+		const enter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			bubbles: true,
+			cancelable: true
+		});
+		textarea.dispatchEvent(enter);
+
+		expect(enter.defaultPrevented).toBe(false);
+		expect(onsubmit).not.toHaveBeenCalled();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+		await waitFor(() => expect(onsubmit).toHaveBeenCalledTimes(1));
+		expect(onsubmit).toHaveBeenCalledWith({ message: 'Mobile line', files: [] });
+	});
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		Alert,
 		AlertContent,
@@ -70,6 +71,7 @@
 		FieldLabel,
 		FieldRequiredIndicator
 	} from '@moduix/svelte-tailwind/field';
+	import { FileUpload, FileUploadHiddenInput } from '@moduix/svelte-tailwind/file-upload';
 	import { Heading } from '@moduix/svelte-tailwind/heading';
 	import { Input } from '@moduix/svelte-tailwind/input';
 	import {
@@ -170,9 +172,46 @@
 	} from 'phosphor-svelte';
 	import AppShell from '$lib/shell/AppShell.svelte';
 	import type { AppRole } from '$lib/shell/navigation';
+	import AttachmentPreview from '$lib/components/attachments/AttachmentPreview.svelte';
 	import PreviewSection from './PreviewSection.svelte';
 
 	let role = $state<AppRole>('customer');
+
+	let chipFiles = $state<File[]>([]);
+	let cardFiles = $state<File[]>([]);
+	let rowFiles = $state<File[]>([]);
+
+	function makeAttachmentFiles(): File[] {
+		const plan = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
+			<rect width="640" height="420" fill="#E7F8F2"/>
+			<g fill="none" stroke="#0B8564" stroke-width="6" stroke-linecap="square">
+				<rect x="40" y="40" width="560" height="340"/>
+				<path d="M40 190h240M280 40v150M280 270v110M400 40v340M40 300h240"/>
+				<path d="M470 190h90" stroke-dasharray="14 10"/>
+			</g>
+			<circle cx="520" cy="110" r="22" fill="#14C392" opacity="0.55"/>
+			<text x="60" y="390" font-family="monospace" font-size="18" fill="#5C6964">FIRST FLOOR · 1:100</text>
+		</svg>`;
+
+		return [
+			new File([plan], 'first-floor-plan.svg', { type: 'image/svg+xml' }),
+			new File(['%PDF-1.7\n' + ' '.repeat(240 * 1024)], 'project-brief.pdf', {
+				type: 'application/pdf'
+			}),
+			new File(['PK\u0003\u0004' + ' '.repeat(120 * 1024)], 'site-checklist.docx', {
+				type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+			}),
+			new File(['PK\u0003\u0004' + ' '.repeat(48 * 1024)], 'quote-comparison.xlsx', {
+				type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+			})
+		];
+	}
+
+	onMount(() => {
+		chipFiles = makeAttachmentFiles();
+		cardFiles = makeAttachmentFiles();
+		rowFiles = makeAttachmentFiles();
+	});
 
 	const categories = createListCollection({
 		items: [
@@ -944,7 +983,7 @@
 
 						<div class="flex justify-end">
 							<div
-								class="bg-action text-action-foreground max-w-[75%] rounded-lg rounded-tr-sm px-3 py-2"
+								class="bg-bubble-own text-bubble-own-foreground max-w-[75%] rounded-lg rounded-tr-sm px-3 py-2"
 							>
 								<p class="body-sm">Perfect. Please include the waterproofing membrane spec.</p>
 								<p class="data-value mt-1 opacity-70">10:44</p>
@@ -1062,8 +1101,56 @@
 		</PreviewSection>
 
 		<PreviewSection
+			id="attachments"
+			label="06 · Attachments"
+			title="File upload previews"
+			description="Three ways to show attached files, each backed by the Moduix FileUpload parts. Remove an item to try the live preview."
+		>
+			<div class="grid gap-4 lg:grid-cols-3">
+				<div class="border-hairline bg-surface rounded-lg border p-3">
+					<p class="eyebrow-mono">A · Compact chips</p>
+					<p class="caption text-muted-foreground mt-1">
+						Small thumbnail, name, and size. Best for the chat composer.
+					</p>
+					<div class="mt-3">
+						<FileUpload bind:acceptedFiles={chipFiles} maxFiles={5}>
+							<FileUploadHiddenInput />
+							<AttachmentPreview variant="chips" />
+						</FileUpload>
+					</div>
+				</div>
+
+				<div class="border-hairline bg-surface rounded-lg border p-3">
+					<p class="eyebrow-mono">B · Media cards</p>
+					<p class="caption text-muted-foreground mt-1">
+						Larger square image previews with document rows. Best for a file tray.
+					</p>
+					<div class="mt-3">
+						<FileUpload bind:acceptedFiles={cardFiles} maxFiles={5}>
+							<FileUploadHiddenInput />
+							<AttachmentPreview variant="cards" />
+						</FileUpload>
+					</div>
+				</div>
+
+				<div class="border-hairline bg-surface rounded-lg border p-3">
+					<p class="eyebrow-mono">C · Dense rows</p>
+					<p class="caption text-muted-foreground mt-1">
+						One file per row with a 36px preview. Best when names need room.
+					</p>
+					<div class="mt-3">
+						<FileUpload bind:acceptedFiles={rowFiles} maxFiles={5}>
+							<FileUploadHiddenInput />
+							<AttachmentPreview variant="rows" />
+						</FileUpload>
+					</div>
+				</div>
+			</div>
+		</PreviewSection>
+
+		<PreviewSection
 			id="overlays"
-			label="06 · Overlays"
+			label="07 · Overlays"
 			title="Dialogs and slide-overs"
 			description="Create flows stay in a focused dialog. Filters and secondary navigation use a slide-over drawer."
 		>
@@ -1245,7 +1332,7 @@
 
 		<PreviewSection
 			id="feedback"
-			label="07 · Feedback"
+			label="08 · Feedback"
 			title="Alerts, progress, and empty states"
 			description="Status colour is a soft tint, never a solid fill. Empty states offer one clear next step."
 		>
@@ -1341,7 +1428,7 @@
 
 		<PreviewSection
 			id="shell"
-			label="08 · Shell"
+			label="09 · Shell"
 			title="Navigation that adapts to the site"
 			description="The desktop rail collapses to icons; the mobile bar keeps four primary destinations and moves everything else into a drawer."
 		>

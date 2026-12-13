@@ -43,6 +43,7 @@ Map these exact values to ModuIX's CSS variables and Tailwind v4 `@theme` tokens
 | **Surface Subtle**       | `#EEF1EF` | Table headers, row hover states, disabled inputs, ID chips         |
 | **Border Subtle**        | `#E2E7E5` | 1px structural dividers, card outlines, table gridlines            |
 | **Border Strong**        | `#C8D1CD` | Form input borders, secondary button borders, hover borders        |
+| **Own Chat Bubble**      | `#15251F` | Outgoing message bubbles (text and voice), white foreground        |
 | **Polarity Band (Dark)** | `#111715` | Marketing dark showcase bands and featured pricing/callout cards   |
 
 **Ink & Actions**
@@ -71,13 +72,14 @@ Map these exact values to ModuIX's CSS variables and Tailwind v4 `@theme` tokens
 
 **Surfaces & Borders**
 
-| Role               | Hex       | Usage                                    |
-| :----------------- | :-------- | :--------------------------------------- |
-| **Canvas**         | `#0D1110` | Main app background                      |
-| **Surface**        | `#141A18` | Cards, modals, inputs, table body        |
-| **Surface Subtle** | `#1C2421` | Table headers, hover rows, ID chips      |
-| **Border Subtle**  | `#242E2B` | 1px dividers, cards, table gridlines     |
-| **Border Strong**  | `#34423D` | Inputs, secondary buttons, hover borders |
+| Role                | Hex       | Usage                                                           |
+| :------------------ | :-------- | :-------------------------------------------------------------- |
+| **Canvas**          | `#0D1110` | Main app background                                             |
+| **Surface**         | `#141A18` | Cards, modals, inputs, table body                               |
+| **Surface Subtle**  | `#1C2421` | Table headers, hover rows, ID chips                             |
+| **Border Subtle**   | `#242E2B` | 1px dividers, cards, table gridlines                            |
+| **Border Strong**   | `#34423D` | Inputs, secondary buttons, hover borders                        |
+| **Own Chat Bubble** | `#0E2B23` | Outgoing message bubbles (text and voice), off-white foreground |
 
 **Ink & Actions**
 

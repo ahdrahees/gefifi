@@ -205,6 +205,95 @@ describe('chat redesign smoke', () => {
 		expect(payload.messageId).toBeTruthy();
 	});
 
+	it('shows a thumbnail preview and remove control for an attached document', async () => {
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		await waitFor(() => {
+			expect(screen.getByText('Meera Rao')).toBeInTheDocument();
+		});
+
+		const input = document.querySelector('input[type=file]') as HTMLInputElement | null;
+		expect(input).not.toBeNull();
+
+		const pdf = new File(['%PDF-1.7'], 'project-brief.pdf', { type: 'application/pdf' });
+		Object.defineProperty(input, 'files', {
+			configurable: true,
+			value: [pdf]
+		});
+		await fireEvent.input(input!);
+
+		await waitFor(() => {
+			expect(screen.getByText('project-brief.pdf')).toBeInTheDocument();
+		});
+		expect(screen.getByRole('button', { name: 'Remove project-brief.pdf' })).toBeInTheDocument();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove project-brief.pdf' }));
+
+		await waitFor(() => {
+			expect(screen.queryByText('project-brief.pdf')).not.toBeInTheDocument();
+		});
+	});
+
+	it('leaves Ask Gefifi to the app topbar instead of duplicating it in the thread', async () => {
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		await waitFor(() => {
+			expect(screen.getByText('Meera Rao')).toBeInTheDocument();
+		});
+
+		expect(screen.queryByRole('button', { name: /Ask Gefifi/i })).not.toBeInTheDocument();
+	});
+
+	it('adds a newline on a mobile keyboard and sends from the button', async () => {
+		const originalMatchMedia = window.matchMedia;
+		const originalTouchPoints = navigator.maxTouchPoints;
+		window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+			matches: query === '(pointer: coarse)',
+			media: query,
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		})) as unknown as typeof window.matchMedia;
+		Object.defineProperty(navigator, 'maxTouchPoints', {
+			configurable: true,
+			value: 5
+		});
+
+		try {
+			render(ChatThread, { chatId: 'chat-plumbing' });
+
+			await waitFor(() => {
+				expect(screen.getByText('Meera Rao')).toBeInTheDocument();
+			});
+
+			const composer = screen.getByLabelText('Message Meera Rao');
+			await fireEvent.input(composer, { target: { value: 'Mobile line' } });
+
+			const enter = new KeyboardEvent('keydown', {
+				key: 'Enter',
+				bubbles: true,
+				cancelable: true
+			});
+			composer.dispatchEvent(enter);
+
+			expect(enter.defaultPrevented).toBe(false);
+			expect(mocks.sendChatMessage).not.toHaveBeenCalled();
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+			await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledTimes(1));
+
+			const payload = mocks.sendChatMessage.mock.calls[0][1] as { content: string };
+			expect(payload.content).toBe('Mobile line');
+		} finally {
+			window.matchMedia = originalMatchMedia;
+			Object.defineProperty(navigator, 'maxTouchPoints', {
+				configurable: true,
+				value: originalTouchPoints
+			});
+		}
+	});
+
 	it('renders a quote card aligned to the other participant', () => {
 		const { container } = render(ChatMessageItem, {
 			message: {
@@ -227,5 +316,53 @@ describe('chat redesign smoke', () => {
 		expect(screen.getByText(/145,000/)).toBeInTheDocument();
 		expect(screen.getByText('Work request')).toBeInTheDocument();
 		expect(container.firstElementChild?.className).toContain('justify-start');
+	});
+
+	it('renders a visible play control for voice messages', () => {
+		render(ChatMessageItem, {
+			message: {
+				id: 'voice-1',
+				senderId: 'local-expert-2',
+				content: '',
+				timestamp: '2026-12-08T16:21:34.545Z',
+				audioType: 'voice',
+				audioUrl: 'chat-plumbing/voice-1.webm',
+				signedAudioUrl: 'https://example.test/voice-1.webm',
+				audioDuration: 6
+			},
+			currentUserId: 'local-customer',
+			otherName: 'Meera Rao',
+			chatId: 'chat-plumbing'
+		});
+
+		const play = screen.getByRole('button', { name: 'Play Voice message from Meera Rao' });
+		expect(play).toBeInTheDocument();
+		expect(play.className).toContain('text-current');
+		expect(screen.getByText('0:00/0:06')).toBeInTheDocument();
+	});
+
+	it('keeps failed voice status readable on the sender bubble', () => {
+		const { container } = render(ChatMessageItem, {
+			message: {
+				id: 'voice-failed',
+				senderId: 'local-customer',
+				content: '',
+				timestamp: '2026-12-08T16:21:34.545Z',
+				audioType: 'voice',
+				audioUrl: 'blob:https://example.test/voice-failed',
+				audioDuration: 4,
+				deliveryState: 'failed',
+				deliveryError: 'Could not upload the voice message. Retry in a moment.'
+			},
+			currentUserId: 'local-customer',
+			otherName: 'Meera Rao',
+			chatId: 'chat-plumbing'
+		});
+
+		expect(screen.getByText('Not sent')).toBeInTheDocument();
+		expect(
+			screen.getByText('Could not upload the voice message. Retry in a moment.')
+		).toBeInTheDocument();
+		expect(container.firstElementChild?.className).toContain('justify-end');
 	});
 });

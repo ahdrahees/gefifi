@@ -3,7 +3,7 @@
 	import { useSidebar } from '@moduix/svelte-tailwind/sidebar';
 	import { DotsThreeIcon } from 'phosphor-svelte';
 	import { resolve } from '$app/paths';
-	import { isNavItemActive, mobilePrimaryByRole, type AppRole } from './navigation';
+	import { isNavItemActive, mobilePrimaryByRole, navByRole, type AppRole } from './navigation';
 
 	let {
 		role,
@@ -13,6 +13,12 @@
 
 	const sidebar = useSidebar();
 	const items = $derived(mobilePrimaryByRole[role]);
+	const secondaryActive = $derived.by(() => {
+		const primaryHrefs = new Set(items.map((item) => item.href));
+		return navByRole[role]
+			.flatMap((group) => group.items)
+			.some((item) => !primaryHrefs.has(item.href) && isNavItemActive(item.href, activePath));
+	});
 
 	function handleNavigate(event: MouseEvent): void {
 		if (preview) event.preventDefault();
@@ -45,7 +51,7 @@
 		<Button
 			variant="ghost"
 			class="mobile-tab"
-			data-active={sidebar.openMobile ? 'true' : undefined}
+			data-active={sidebar.openMobile || secondaryActive ? 'true' : undefined}
 			aria-label="More navigation and account"
 			aria-haspopup="dialog"
 			aria-expanded={sidebar.openMobile}

@@ -56,6 +56,7 @@ const chats: NavItem = {
 
 const agent: NavItem = {
 	label: 'Ask Gefifi',
+	shortLabel: 'Ask',
 	href: '/agent',
 	icon: SparkleIcon,
 	description: 'Draft requests, quotes, and contracts with AI'
@@ -134,9 +135,9 @@ export const navByRole: Record<AppRole, NavGroup[]> = {
 	supplier: providerNav
 };
 
-const customerMobilePrimary: NavItem[] = [home, customerRequests, chats, contracts];
+const customerMobilePrimary: NavItem[] = [home, customerRequests, agent, chats];
 
-const providerMobilePrimary: NavItem[] = [home, opportunitiesNav, chats, contracts];
+const providerMobilePrimary: NavItem[] = [home, opportunitiesNav, agent, chats];
 
 export const mobilePrimaryByRole: Record<AppRole, NavItem[]> = {
 	customer: customerMobilePrimary,

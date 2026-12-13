@@ -12,9 +12,9 @@
 	<title>Chat · Gefifi</title>
 </svelte:head>
 
-<div class="flex h-[calc(100dvh-11rem)] min-h-0 w-full min-w-0 lg:h-[calc(100dvh-8rem)] lg:min-h-[32rem]">
+<div class="flex h-full min-h-0 w-full min-w-0 lg:h-[calc(100dvh-8rem)] lg:min-h-[32rem]">
 	<div
-		class="border-hairline bg-surface grid min-h-0 w-full min-w-0 flex-1 overflow-hidden rounded-lg border lg:grid-cols-[20rem_minmax(0,1fr)]"
+		class="border-hairline bg-surface grid min-h-0 w-full min-w-0 flex-1 overflow-hidden border max-lg:rounded-none max-lg:border-0 lg:grid-cols-[20rem_minmax(0,1fr)] lg:rounded-lg"
 	>
 		{#if isDesktop.current}
 			<div class="flex min-h-0 min-w-0">

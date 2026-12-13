@@ -27,10 +27,8 @@
 		ArrowUpIcon,
 		ChatsCircleIcon,
 		ClipboardTextIcon,
-		SparkleIcon,
 		WarningCircleIcon
 	} from 'phosphor-svelte';
-	import { openAgent } from '$lib/agent/agentUi.svelte';
 	import apiClient, { ApiError } from '$lib/api';
 	import { API_BASE_URL } from '$lib/config';
 	import { authState } from '$lib/states/auth.svelte';
@@ -579,14 +577,19 @@
 				});
 
 				if (!response.ok) {
-					let message = 'Voice upload failed.';
+					let serverMessage = '';
 					try {
 						const data = (await response.json()) as { message?: string };
-						message = data.message || message;
+						serverMessage = data.message || '';
 					} catch {
 						// The response may not be JSON.
 					}
-					throw new Error(message);
+					console.warn('[Chat] Voice upload rejected:', response.status, serverMessage);
+					throw new Error(
+						response.status >= 500
+							? 'Could not upload the voice message. Retry in a moment.'
+							: serverMessage || 'Voice upload failed.'
+					);
 				}
 
 				const result = (await response.json()) as { filePath?: string };
@@ -637,10 +640,6 @@
 		pending = pending.filter((candidate) => candidate.message.id !== id);
 	}
 
-	function askGefifi(): void {
-		openAgent({ surface: 'chat', entityType: 'chat', entityId: chatId, title });
-	}
-
 	function teardown(): void {
 		destroyed = true;
 		stopPolling();
@@ -675,7 +674,10 @@
 	});
 </script>
 
-<section class="bg-surface flex h-full min-h-0 min-w-0 flex-col overflow-hidden" aria-busy={isLoading}>
+<section
+	class="bg-surface flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+	aria-busy={isLoading}
+>
 	{#if isLoading}
 		<header class="border-hairline flex flex-none items-center gap-3 border-b p-2.5 sm:p-3">
 			<Skeleton class="size-9 shrink-0 rounded-full" />
@@ -778,17 +780,6 @@
 					{/snippet}
 				</Button>
 			{/if}
-
-			<Button
-				variant="ghost"
-				size="sm"
-				class="gap-1.5"
-				aria-label="Ask Gefifi about this conversation"
-				onclick={askGefifi}
-			>
-				<SparkleIcon aria-hidden="true" />
-				<span class="hidden sm:inline">Ask Gefifi</span>
-			</Button>
 		</header>
 
 		{#if messagesError && messages.length > 0}

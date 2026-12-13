@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Start (or stop/check) the full local dev stack:
-#   Firestore emulator :8080  ->  Express backend :3000  ->  ADK agent :8002
+#   Firestore + Storage emulators :8080 / :9199
+#   ->  Express backend :3000  ->  ADK agent :8002
 #   ->  Vite frontend :5173 (published through QA_PUBLIC_URL, usually the
 #   Tailscale :8444 proxy).
 #
@@ -24,6 +25,7 @@ API_BASE_LOCAL_URL="${API_BASE_LOCAL_URL:-$QA_PUBLIC_URL}"
 AGENT_BASE_LOCAL_URL="${AGENT_BASE_LOCAL_URL:-$QA_PUBLIC_URL}"
 AGENT_API_TARGET="${AGENT_API_TARGET:-http://[::1]:3000}"
 FIRESTORE_PORT="${FIRESTORE_PORT:-8080}"
+STORAGE_PORT="${STORAGE_PORT:-9199}"
 BACKEND_PORT="${BACKEND_PORT:-3000}"
 AGENT_PORT="${AGENT_PORT:-8002}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
@@ -113,6 +115,7 @@ status() {
 		fi
 	}
 	check firestore "$FIRESTORE_PORT" /
+	check storage "$STORAGE_PORT" /
 	if backend_ok; then
 		printf '  %-12s :%s  up\n' backend "$BACKEND_PORT"
 		up=$((up + 1))
@@ -159,8 +162,8 @@ require_java() {
 }
 
 start_emulator() {
-	if http_ok "$FIRESTORE_PORT" /; then
-		log "firestore emulator already up on :$FIRESTORE_PORT"
+	if http_ok "$FIRESTORE_PORT" / && http_ok "$STORAGE_PORT" /; then
+		log "firestore and storage emulators already up on :$FIRESTORE_PORT and :$STORAGE_PORT"
 		return
 	fi
 	require_java
@@ -172,8 +175,9 @@ start_emulator() {
 	# shellcheck disable=SC2206 # Intentional word splitting for the CLI shim.
 	local -a cli=($(firebase_cli))
 	start_service firestore "$ROOT_DIR" "$STATE_DIR/firestore.log" \
-		"${cli[@]}" emulators:start --only firestore --project gefifi-demo-app "${import_args[@]}"
+		"${cli[@]}" emulators:start --only firestore,storage --project gefifi-demo-app "${import_args[@]}"
 	wait_for_http firestore "$FIRESTORE_PORT" / 120
+	wait_for_http storage "$STORAGE_PORT" / 120
 }
 
 start_backend() {

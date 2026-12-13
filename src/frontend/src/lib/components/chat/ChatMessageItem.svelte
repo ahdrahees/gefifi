@@ -46,6 +46,20 @@
 
 	const isOwn = $derived(message.senderId === currentUserId);
 	const isSystem = $derived(message.senderId === 'system');
+	const retryTone = $derived(isOwn ? 'text-current' : 'text-danger-ink');
+	const discardTone = $derived(isOwn ? 'text-current' : 'text-muted-foreground');
+	const bubbleClass = $derived(
+		message.audioType === 'voice'
+			? 'w-[24rem] max-w-[92%] rounded-lg px-3 py-1.5'
+			: 'max-w-[85%] min-w-24 rounded-lg px-3 py-2 sm:max-w-[70%]'
+	);
+	const bubbleTone = $derived(
+		message.deliveryState === 'failed'
+			? 'border border-danger-border'
+			: isOwn
+				? ''
+				: 'border border-hairline'
+	);
 
 	function attachmentIcon(fileName: string) {
 		const kind = fileKind(fileName);
@@ -92,7 +106,52 @@
 		}
 		return null;
 	});
+
+	// A stored private path is not playable. Use the signed URL when the API
+	// provided one, and only fall back to the local blob for an optimistic send.
+	const audioPlaybackSrc = $derived.by(() => {
+		const signed = safeUrl(message.signedAudioUrl);
+		if (signed) return signed;
+		const raw = message.audioUrl ?? '';
+		return raw.startsWith('blob:') ? (safeUrl(raw) ?? '') : '';
+	});
 </script>
+
+{#snippet messageFooter()}
+	<div class="flex flex-wrap items-center justify-end gap-2">
+		{#if message.deliveryState === 'sending'}
+			<span class="caption flex items-center gap-1 opacity-70">
+				<Spinner size="xs" decorative />
+				Sending
+			</span>
+		{:else if message.deliveryState === 'failed'}
+			<span
+				class="caption flex flex-wrap items-center gap-1"
+				class:text-danger-ink={!isOwn}
+				class:opacity-80={isOwn}
+			>
+				Not sent
+				<Button
+					variant="link"
+					size="xs"
+					class={`h-auto p-0 underline ${retryTone}`}
+					onclick={() => onretry?.(message.id)}
+				>
+					Retry
+				</Button>
+				<Button
+					variant="link"
+					size="xs"
+					class={`h-auto p-0 underline ${discardTone}`}
+					onclick={() => ondiscard?.(message.id)}
+				>
+					Discard
+				</Button>
+			</span>
+		{/if}
+		<span class="data-value text-[10px] opacity-70">{formatTime(message.timestamp)}</span>
+	</div>
+{/snippet}
 
 {#if isSystem}
 	<div class="flex justify-center px-2 py-1">
@@ -247,25 +306,26 @@
 		{/if}
 
 		<div
-			class="max-w-[85%] min-w-24 rounded-lg px-3 py-2 sm:max-w-[70%]"
+			class={[bubbleClass, bubbleTone].filter(Boolean).join(' ')}
 			class:rounded-br-sm={isOwn}
-			class:bg-action={isOwn}
-			class:text-action-foreground={isOwn}
+			class:bg-bubble-own={isOwn}
+			class:text-bubble-own-foreground={isOwn}
 			class:rounded-bl-sm={!isOwn}
-			class:border-hairline={!isOwn}
 			class:bg-surface-subtle={!isOwn}
-			class:border={!isOwn || message.deliveryState === 'failed'}
-			class:border-danger-border={message.deliveryState === 'failed'}
 		>
 			{#if message.audioType === 'voice'}
-				{#key message.signedAudioUrl || message.audioUrl}
+				{#key audioPlaybackSrc || message.audioUrl}
 					<ChatVoicePlayer
-						src={safeUrl(message.signedAudioUrl || message.audioUrl) ?? ''}
-						{chatId}
+						src={audioPlaybackSrc}
+						chatId={message.audioUrl?.startsWith('blob:') ? '' : chatId}
 						fallbackSrc={safeUrl(message.audioUrl) ?? ''}
 						duration={message.audioDuration ?? 0}
 						label={`Voice message from ${isOwn ? 'you' : otherName}`}
-					/>
+					>
+						{#snippet footer()}
+							{@render messageFooter()}
+						{/snippet}
+					</ChatVoicePlayer>
 				{/key}
 			{:else}
 				{#if message.images && message.images.length > 0}
@@ -344,38 +404,16 @@
 				</div>
 			{/if}
 
-			<div class="mt-1.5 flex flex-wrap items-center justify-end gap-2">
-				{#if message.deliveryState === 'sending'}
-					<span class="caption flex items-center gap-1 opacity-70">
-						<Spinner size="xs" decorative />
-						Sending
-					</span>
-				{:else if message.deliveryState === 'failed'}
-					<span class="caption text-danger-ink flex flex-wrap items-center gap-1">
-						Not sent
-						<Button
-							variant="link"
-							size="xs"
-							class="text-danger-ink h-auto p-0 underline"
-							onclick={() => onretry?.(message.id)}
-						>
-							Retry
-						</Button>
-						<Button
-							variant="link"
-							size="xs"
-							class="text-muted-foreground h-auto p-0 underline"
-							onclick={() => ondiscard?.(message.id)}
-						>
-							Discard
-						</Button>
-					</span>
-				{/if}
-				<span class="data-value text-[10px] opacity-70">{formatTime(message.timestamp)}</span>
-			</div>
+			{#if message.audioType !== 'voice'}
+				<div class="mt-1.5">
+					{@render messageFooter()}
+				</div>
+			{/if}
 
 			{#if message.deliveryState === 'failed' && message.deliveryError}
-				<p class="caption text-danger-ink mt-1 text-end">{message.deliveryError}</p>
+				<p class="caption mt-1 text-end" class:text-danger-ink={!isOwn} class:opacity-75={isOwn}>
+					{message.deliveryError}
+				</p>
 			{/if}
 		</div>
 	</div>

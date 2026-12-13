@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Button } from '@moduix/svelte-tailwind/button';
 	import {
 		Empty,
 		EmptyContent,
@@ -7,8 +6,7 @@
 		EmptyIcon,
 		EmptyTitle
 	} from '@moduix/svelte-tailwind/empty';
-	import { ChatsCircleIcon, SparkleIcon } from 'phosphor-svelte';
-	import { openAgent } from '$lib/agent/agentUi.svelte';
+	import { ChatsCircleIcon } from 'phosphor-svelte';
 	import ChatListPane from '$lib/components/chat/ChatListPane.svelte';
 </script>
 
@@ -27,11 +25,6 @@
 				Text, photos, and voice notes with the people on your projects.
 			</p>
 		</div>
-
-		<Button variant="outline" class="btn-secondary" onclick={() => openAgent({ surface: 'chat' })}>
-			<SparkleIcon aria-hidden="true" />
-			Ask Gefifi
-		</Button>
 	</header>
 
 	<div

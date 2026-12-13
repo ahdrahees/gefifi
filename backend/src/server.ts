@@ -74,7 +74,8 @@ import {
 	FileValidationError,
 	uploadFile,
 	uploadAudioFile,
-	uploadChatAttachment
+	uploadChatAttachment,
+	getLocalAudioObjectUrl
 } from './file-storage';
 import { authenticateToken, AuthenticatedRequest } from './auth';
 
@@ -232,6 +233,51 @@ app.post(
 		}
 	}
 );
+
+// --- Dev-only voice playback proxy ---
+// The local storage emulator rejects anonymous object reads. `<audio>` cannot
+// send an Authorization header, so proxy the object through the backend with
+// the emulator's admin token. Production always uses signed GCS URLs instead.
+if (process.env.NODE_ENV !== 'production' && process.env.STORAGE_EMULATOR_HOST) {
+	app.get('/api/dev/voice/:chatId/:fileName', async (req: Request, res: Response) => {
+		const { chatId, fileName } = req.params;
+
+		if (!/^[\w-]{1,128}$/.test(chatId) || !/^[\w.-]{1,180}$/.test(fileName)) {
+			return res.status(400).end();
+		}
+		if (fileName.includes('..') || !/\.(webm|ogg|m4a|mp4|mp3|wav)$/i.test(fileName)) {
+			return res.status(400).end();
+		}
+
+		const objectUrl = getLocalAudioObjectUrl(`${chatId}/${fileName}`);
+		if (!objectUrl) return res.status(404).end();
+
+		try {
+			const upstream = await fetch(objectUrl, {
+				headers: { Authorization: 'Bearer owner' }
+			});
+
+			if (!upstream.ok || !upstream.body) return res.status(404).end();
+
+			res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/webm');
+			res.setHeader('Cache-Control', 'no-store');
+			const length = upstream.headers.get('content-length');
+			if (length) res.setHeader('Content-Length', length);
+
+			const reader = upstream.body.getReader();
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (value) res.write(value);
+			}
+			res.end();
+		} catch (error) {
+			console.error('Local voice playback proxy failed:', error);
+			if (!res.headersSent) res.status(404);
+			res.end();
+		}
+	});
+}
 
 // --- Chat File Attachment Upload Endpoint ---
 app.post(

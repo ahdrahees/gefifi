@@ -25,6 +25,10 @@
 	--color-polarity: #111715;
 	--color-polarity-foreground: #f2f5f4;
 
+	/* Own chat bubbles: brand-washed ink on light, deep emerald on dark. */
+	--color-bubble-own: light-dark(#15251f, #0e2b23);
+	--color-bubble-own-foreground: #f2f5f4;
+
 	/* Ink & actions */
 	--color-ink: light-dark(#111715, #f2f5f4);
 	--color-ink-muted: light-dark(#5c6964, #8f9e98);

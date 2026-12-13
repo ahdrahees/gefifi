@@ -18,6 +18,7 @@
 		breadcrumbs = [],
 		activePath = '/home',
 		preview = false,
+		immersive = false,
 		actions,
 		children
 	}: {
@@ -27,6 +28,7 @@
 		breadcrumbs?: Breadcrumb[];
 		activePath?: string;
 		preview?: boolean;
+		immersive?: boolean;
 		actions?: Snippet;
 		children: Snippet;
 	} = $props();
@@ -163,10 +165,14 @@
 		<AppTopbar {title} {breadcrumbs} {actions} {preview} />
 		<main
 			bind:this={mainElement}
-			class="mx-auto min-h-0 w-full max-w-[100rem] flex-1 overflow-y-auto px-4 pt-6 pb-24 sm:px-6 lg:px-8 lg:pt-8 lg:pb-10"
+			class={`mx-auto min-h-0 w-full max-w-[100rem] flex-1 overflow-y-auto px-4 pt-6 pb-24 sm:px-6 lg:px-8 lg:pt-8 lg:pb-10 ${
+				immersive ? 'max-lg:overflow-hidden max-lg:px-0 max-lg:pt-0 max-lg:pb-0' : ''
+			}`}
 		>
 			{@render children()}
 		</main>
-		<MobileTabBar {role} {activePath} {preview} />
+		{#if !immersive}
+			<MobileTabBar {role} {activePath} {preview} />
+		{/if}
 	</SidebarInset>
 </Sidebar>

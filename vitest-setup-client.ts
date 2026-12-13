@@ -56,3 +56,24 @@ Object.defineProperty(window, 'localStorage', {
 });
 
 // add more mocks here if you need them
+
+// jsdom has no canvas backend; the waveform renderers only need a no-op 2D
+// context that echoes assigned styles (fillStyle, strokeStyle, ...).
+function createContext2d(): Record<string, unknown> {
+	const state: Record<string, unknown> = {};
+	return new Proxy(state, {
+		get(target, property) {
+			if (property in target) return target[property as string];
+			return vi.fn();
+		},
+		set(target, property, value) {
+			target[property as string] = value;
+			return true;
+		}
+	});
+}
+
+Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+	writable: true,
+	value: vi.fn((type: string) => (type === '2d' ? createContext2d() : null))
+});

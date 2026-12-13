@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 
 process.env.GCS_BUCKET_NAME = 'test-bucket';
+process.env.GCS_AUDIO_BUCKET_NAME = 'test-audio-bucket';
 
-const { extractMainBucketObjectPath, assertFileContentType } = await import('./file-storage');
+const {
+	extractMainBucketObjectPath,
+	assertFileContentType,
+	getLocalAudioUrl,
+	getLocalAudioObjectUrl
+} = await import('./file-storage');
 
 function file(name: string, mimetype: string, buffer: Buffer): Express.Multer.File {
 	return {
@@ -71,6 +77,46 @@ describe('extractMainBucketObjectPath', () => {
 			extractMainBucketObjectPath('https://storage.googleapis.com/other-bucket/file.pdf')
 		).toBeNull();
 		expect(extractMainBucketObjectPath('https://example.com/test-bucket/file.pdf')).toBeNull();
+	});
+});
+
+describe('local audio playback', () => {
+	const originalNodeEnv = process.env.NODE_ENV;
+	const originalEmulatorHost = process.env.STORAGE_EMULATOR_HOST;
+
+	afterEach(() => {
+		if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+		else process.env.NODE_ENV = originalNodeEnv;
+
+		if (originalEmulatorHost === undefined) delete process.env.STORAGE_EMULATOR_HOST;
+		else process.env.STORAGE_EMULATOR_HOST = originalEmulatorHost;
+	});
+
+	it('returns a same-origin dev proxy URL when the storage emulator is configured', () => {
+		process.env.NODE_ENV = 'development';
+		process.env.STORAGE_EMULATOR_HOST = '127.0.0.1:9199';
+
+		expect(getLocalAudioUrl('chat-1/message-1.webm')).toBe('/api/dev/voice/chat-1/message-1.webm');
+		expect(getLocalAudioObjectUrl('chat-1/message-1.webm')).toBe(
+			'http://127.0.0.1:9199/v0/b/test-audio-bucket/o/chat-1%2Fmessage-1.webm?alt=media'
+		);
+	});
+
+	it('refuses traversal, nested paths, and non-audio files', () => {
+		process.env.NODE_ENV = 'development';
+		process.env.STORAGE_EMULATOR_HOST = '127.0.0.1:9199';
+
+		expect(getLocalAudioUrl('chat-1/../other/message.webm')).toBeNull();
+		expect(getLocalAudioUrl('chat-1/message.pdf')).toBeNull();
+		expect(getLocalAudioUrl('message.webm')).toBeNull();
+	});
+
+	it('never exposes the dev proxy in production', () => {
+		process.env.NODE_ENV = 'production';
+		process.env.STORAGE_EMULATOR_HOST = '127.0.0.1:9199';
+
+		expect(getLocalAudioUrl('chat-1/message-1.webm')).toBeNull();
+		expect(getLocalAudioObjectUrl('chat-1/message-1.webm')).toBeNull();
 	});
 });
 
@@ -177,7 +223,9 @@ describe('file content validation', () => {
 				file(
 					'logo.svg',
 					'image/svg+xml',
-					Buffer.from('<svg><a xl:href="javascript:alert(1)" xmlns:xl="http://www.w3.org/1999/xlink"></a></svg>')
+					Buffer.from(
+						'<svg><a xl:href="javascript:alert(1)" xmlns:xl="http://www.w3.org/1999/xlink"></a></svg>'
+					)
 				)
 			)
 		).toThrow('SVG uploads cannot contain scripts or event handlers.');

@@ -4,6 +4,7 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { authState } from '$lib/states/auth.svelte';
 	import { API_BASE_URL } from '$lib/config';
+	import { watchVirtualKeyboard } from '$lib/utils/virtualKeyboard';
 
 	// --- PROPS ---
 	let {
@@ -721,8 +722,7 @@
 				const imageChecks = await Promise.all(validFiles.map(hasUsableImageSize));
 				const usableFiles = validFiles.filter((_, index) => imageChecks[index]);
 				if (usableFiles.length < validFiles.length) {
-					fileError =
-						'One or more images are too small to process. Please upload a normal photo.';
+					fileError = 'One or more images are too small to process. Please upload a normal photo.';
 				}
 
 				if (selectedFiles.length + usableFiles.length > MAX_FILES) {
@@ -787,10 +787,11 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'Enter' && !e.shiftKey) {
-			e.preventDefault();
-			handleSubmit();
-		}
+		if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+		// Mobile keyboards use Enter for a new line; only the send button submits.
+		if (isVirtualKeyboard) return;
+		e.preventDefault();
+		handleSubmit();
 	}
 
 	function resizeTextarea(target: HTMLTextAreaElement) {
@@ -802,24 +803,9 @@
 		resizeTextarea(e.target as HTMLTextAreaElement);
 	}
 
-	// Handle TextArea focus
+	// Track whether the on-screen keyboard is the primary input.
 	let isVirtualKeyboard = $state(false);
-
-	onMount(() => {
-		// This query checks if the PRIMARY input is a finger (touch)
-		// Devices with only virtual keyboards (phones/standard tablets)
-		// match "coarse"
-		const checkKeyboardType = () => {
-			isVirtualKeyboard = window.matchMedia('(pointer: coarse)').matches;
-		};
-
-		checkKeyboardType();
-
-		// Optional: Listen for changes (e.g., if someone plugs in a
-		// specialized touch monitor to a desktop)
-		const watcher = window.matchMedia('(pointer: coarse)');
-		watcher.addEventListener('change', (e) => (isVirtualKeyboard = e.matches));
-	});
+	onMount(() => watchVirtualKeyboard((value) => (isVirtualKeyboard = value)));
 
 	function handleKeydownWindow(e: KeyboardEvent) {
 		// Handled by a focused control (e.g. Space/Enter on the mic button).

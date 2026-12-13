@@ -21,6 +21,7 @@
 
 	const role = $derived(toRole(authState.user?.userType));
 	const path = $derived(page.url.pathname);
+	const immersive = $derived(path.startsWith('/chat/') && path !== '/chat');
 
 	const meta = $derived.by((): { title: string; breadcrumbs: Breadcrumb[] } => {
 		const current = path;
@@ -193,6 +194,7 @@
 		title={meta.title}
 		breadcrumbs={meta.breadcrumbs}
 		activePath={path}
+		{immersive}
 	>
 		{@render children?.()}
 	</AppShell>

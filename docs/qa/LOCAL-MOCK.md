@@ -9,6 +9,7 @@ production Firestore data.
 | Service            | Local address                   |
 | ------------------ | ------------------------------- |
 | Firestore emulator | `127.0.0.1:8080`                |
+| Storage emulator   | `127.0.0.1:9199`                |
 | Express backend    | `[::1]:3000`                    |
 | ADK agent          | `127.0.0.1:8002`                |
 | Vite frontend      | `0.0.0.0:5173`                  |
@@ -25,13 +26,13 @@ same-origin and the Vite → backend/agent leg is server-to-server.
 ## Prerequisites
 
 - Firebase CLI (`bunx firebase-tools` works) and a Java runtime for the
-  Firestore emulator.
+  Firestore and Storage emulators.
 - `bun`, the backend dependencies, and the Python ADK venv in `agents/.venv`.
 
 ## Quick start (all services)
 
 ```bash
-bash scripts/run-local-dev.sh            # emulator + backend + agent + frontend
+bash scripts/run-local-dev.sh            # emulators + backend + agent + frontend
 bash scripts/run-local-dev.sh --seed     # same, then reset+seed mock data
 bash scripts/run-local-dev.sh --status
 bash scripts/run-local-dev.sh --stop     # stops only services it started
@@ -40,27 +41,28 @@ bash scripts/run-local-dev.sh --stop     # stops only services it started
 Logs and PID files live in `.tmp/local-dev/`. The script skips anything already
 running, so it is safe to re-run. It starts Vite with `DEV_TEST_LOGIN=1` and
 uses `QA_PUBLIC_URL` (default `https://remotestar.tail210796.ts.net:8444`) for
-the public/tunnel URLs. It always starts the emulator with
+the public/tunnel URLs. It always starts the emulators with
 `--export-on-exit=.tmp/firebase-export`, so mock data survives restarts
-(`--stop` lets the emulator shut down cleanly and export).
+(`--stop` lets the emulators shut down cleanly and export).
 
 Requirements: `bun`, Python ADK venv (`agents/.venv`), and a JRE/JDK for the
-Firestore emulator (`java` on PATH). If Java is missing the script stops with
-an install hint instead of starting a half-working stack. Set
+Firestore and Storage emulators (`java` on PATH). If Java is missing the script
+stops with an install hint instead of starting a half-working stack. Set
 `SKIP_EMULATOR=1` to start only the backend, agent, and frontend.
 
 The manual steps below are the same sequence the script runs.
 
-## 1. Start Firestore emulator
+## 1. Start Firestore and Storage emulators
 
 ```bash
 bunx firebase-tools emulators:start \
-  --only firestore \
+  --only firestore,storage \
   --project gefifi-demo-app
 ```
 
-If the emulator needs a JDK, install one (for example `openjdk21` on Alpine).
-The emulator UI is at `http://127.0.0.1:4000`.
+If the emulators need a JDK, install one (for example `openjdk21` on Alpine).
+The emulator UI is at `http://127.0.0.1:4000`. The storage emulator holds voice
+notes, so leave it running when testing chat recording and playback.
 
 ## 2. Seed mock data
 
@@ -138,6 +140,11 @@ is why the Vite target uses `http://[::1]:3000`.
 fully configured. That only disables realtime Firebase sign-in; the REST API,
 agent, and UI work normally.
 
+Voice notes need the storage emulator on `127.0.0.1:9199` (already set by
+`STORAGE_EMULATOR_HOST`). In local dev the backend returns a same-origin
+`/api/dev/voice/...` playback URL and proxies the object with emulator admin
+credentials; production keeps using private GCS objects and signed URLs.
+
 ## 4. Start the local agent
 
 ```bash
@@ -202,9 +209,7 @@ Manual fallback — read `.tmp/local-tokens.json` and set the token for the role
 you want:
 
 ```js
-const tokens = {
-	/* contents of .tmp/local-tokens.json */
-};
+const tokens = {/* contents of .tmp/local-tokens.json */};
 localStorage.setItem('authToken', tokens.customer.token);
 localStorage.setItem('authUser', JSON.stringify(tokens.customer.user));
 location.href = '/home';
@@ -238,7 +243,8 @@ intentionally rejected or limited by role checks.
 - Contracts: draft, revision requested, awaiting signatures, signed, in
   progress, completed, disputed, cancelled, terminated; signatures and
   revision comments.
-- Chats: text, quote cards, file attachments, and image messages.
+- Chats: text, quote cards, file attachments, image messages, and voice notes
+  (record, upload, play, expired-link retry).
 - Material requests: open, quoting, ordered, contracted, completed, cancelled,
   expired; linked work requests and attachments.
 - Find professionals: active experts and suppliers across categories; inactive
