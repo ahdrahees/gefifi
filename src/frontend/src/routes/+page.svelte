@@ -26,6 +26,7 @@
 		XIcon
 	} from 'phosphor-svelte';
 	import Logo from '$lib/shell/Logo.svelte';
+	import AgentWorkspaceHero from '$lib/marketing/AgentWorkspaceHero.svelte';
 
 	let mobileMenuOpen = $state(false);
 
@@ -421,7 +422,7 @@
 	<main>
 		<section class="marketing-hero-grid border-hairline relative overflow-hidden border-b">
 			<div class="marketing-container relative py-20 sm:py-28 lg:py-32">
-				<div class="grid gap-12 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:items-center">
+				<div class="grid gap-12 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] lg:items-center">
 					<div class="hero-enter">
 						<p class="eyebrow-mono inline-flex items-center gap-2">
 							<SparkleIcon size={14} weight="fill" aria-hidden="true" />
@@ -456,55 +457,8 @@
 						</p>
 					</div>
 
-					<div class="hero-enter hero-enter-delay relative">
-						<div
-							class="marketing-card border-hairline bg-surface shadow-level-3 relative p-4 sm:p-5"
-						>
-							<div class="border-hairline flex items-start gap-3 border-b pb-3">
-								<div
-									class="border-hairline text-brand grid size-8 shrink-0 place-items-center rounded-md border"
-									aria-hidden="true"
-								>
-									<SparkleIcon size={16} weight="fill" />
-								</div>
-								<div class="min-w-0 flex-1">
-									<p class="eyebrow-mono">Ask Gefifi</p>
-									<p class="body-sm-strong mt-1">Draft a waterproofing request</p>
-								</div>
-								<Badge variant="warning" size="sm" class="shrink-0">Needs approval</Badge>
-							</div>
-
-							<div class="border-hairline bg-surface-subtle mt-3 rounded-md border p-3">
-								<p class="eyebrow-mono">Agent draft</p>
-								<p class="display-sm mt-1">Bathroom waterproofing</p>
-								<dl class="mt-3 grid grid-cols-2 gap-3">
-									<div class="min-w-0">
-										<dt class="eyebrow-mono">Location</dt>
-										<dd class="body-sm text-ink truncate">Whitefield, Bengaluru</dd>
-									</div>
-									<div class="min-w-0">
-										<dt class="eyebrow-mono">Budget</dt>
-										<dd class="data-value text-ink">₹45,000</dd>
-									</div>
-									<div class="min-w-0">
-										<dt class="eyebrow-mono">Scope</dt>
-										<dd class="body-sm text-ink truncate">2 bathrooms</dd>
-									</div>
-									<div class="min-w-0">
-										<dt class="eyebrow-mono">Photos</dt>
-										<dd class="data-value text-ink">2 attached</dd>
-									</div>
-								</dl>
-								<p class="caption text-ink-muted mt-3">Nothing is created until you confirm.</p>
-							</div>
-
-							<div
-								class="border-hairline text-ink-muted mt-3 flex items-center gap-2 rounded-md border px-3 py-2"
-							>
-								<span class="body-sm">Ask Gefifi…</span>
-								<SparkleIcon class="text-brand ml-auto" size={16} aria-hidden="true" />
-							</div>
-						</div>
+					<div class="hero-enter hero-enter-delay relative min-w-0">
+						<AgentWorkspaceHero />
 					</div>
 				</div>
 			</div>

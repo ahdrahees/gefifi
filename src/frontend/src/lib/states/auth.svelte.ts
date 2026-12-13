@@ -1,9 +1,10 @@
 import { browser } from '$app/environment';
-import apiClient, { ApiError } from '$lib/api';
+import apiClient from '$lib/api';
 import type { AuthUser } from '$lib/types';
 import { auth } from '$lib/firebase';
 import { signInWithCustomToken, signOut } from 'firebase/auth';
 import { resetAgentState } from '$lib/states/agent.svelte';
+import { logTiming, now } from '$lib/perf/auth-timing';
 
 export type { AuthUser }; // Re-export AuthUser for other modules
 
@@ -22,6 +23,23 @@ export interface AuthState {
  * Plain `.ts` modules that only need a one-off, non-reactive read (API clients)
  * should call `getAuthState()` instead of subscribing to anything.
  */
+// api.ts imports auth state, so importing ApiError back into this module
+// creates a cycle. During startup `loadUserFromStorage()` can observe a failed
+// request before `ApiError` is initialized; a structural check avoids the TDZ.
+type ApiErrorLike = {
+	status: number;
+	data?: { message?: string; cooldownRemaining?: number };
+};
+
+function isApiErrorLike(error: unknown): error is ApiErrorLike {
+	return Boolean(
+		error &&
+		typeof error === 'object' &&
+		'status' in error &&
+		typeof (error as { status?: unknown }).status === 'number'
+	);
+}
+
 export const authState = $state<AuthState>({
 	isAuthenticated: false,
 	user: null,
@@ -29,6 +47,11 @@ export const authState = $state<AuthState>({
 	error: null,
 	isLoading: true // Start with loading true on app initialization
 });
+
+// Incremented whenever a newer login/logout starts. Startup restoration checks
+// this before applying a late /auth/me result so it cannot overwrite a newer
+// OAuth or OTP login.
+let authGeneration = 0;
 
 /**
  * Returns the current auth state synchronously.
@@ -68,6 +91,7 @@ export async function updateAuthData(
 	user: AuthUser | null,
 	error: string | null = null
 ) {
+	authGeneration += 1;
 	// Reset agent session state whenever authentication state changes (logout or re-login)
 	resetAgentState();
 
@@ -118,10 +142,17 @@ export async function loadUserFromStorage() {
 		return;
 	}
 
+	const restoreGeneration = ++authGeneration;
 	authState.isLoading = true;
 	authState.error = null;
 	const token = localStorage.getItem('authToken');
-	// const storedUserJson = localStorage.getItem('authUser'); // We will prefer fetching from /me
+	let storedUser: AuthUser | null = null;
+	try {
+		const rawUser = localStorage.getItem('authUser');
+		storedUser = rawUser ? (JSON.parse(rawUser) as AuthUser) : null;
+	} catch {
+		storedUser = null;
+	}
 
 	if (token) {
 		const decodedToken = parseJwt(token);
@@ -139,38 +170,108 @@ export async function loadUserFromStorage() {
 				authState.user = null;
 
 				const freshUser = await apiClient.getMe();
+				// A newer login may have completed while /me was in flight.
+				if (restoreGeneration !== authGeneration) return;
 				await updateAuthData(token, freshUser); // This updates the state correctly with the fresh user AND signs into Firebase
 			} catch (apiError: unknown) {
+				if (restoreGeneration !== authGeneration) return;
+
+				const rejectedSession =
+					isApiErrorLike(apiError) &&
+					(apiError.status === 401 || apiError.status === 403 || apiError.status === 404);
+
+				if (rejectedSession) {
+					console.warn(
+						'Token re-validation with /api/auth/me was rejected, logging out:',
+						(apiError as { message?: string }).message
+					);
+					let errorMessage = 'Session expired or invalid.';
+					if (isApiErrorLike(apiError) && apiError.data?.message) {
+						errorMessage = apiError.data.message;
+					}
+					void updateAuthData(null, null, errorMessage);
+					return;
+				}
+
+				// A restarting backend, a 5xx, or a network blip is not an
+				// invalid session. Keep the cached user and retry Firebase in the
+				// background rather than silently logging the user out.
 				console.warn(
-					'Token re-validation with /api/auth/me failed, logging out:',
+					'Token re-validation with /api/auth/me failed; keeping the cached session:',
 					(apiError as { message?: string }).message
 				);
-				let errorMessage = 'Session expired or invalid.';
-				if (apiError instanceof ApiError && (apiError as any).data?.message) {
-					errorMessage = (apiError as any).data.message;
+				if (storedUser) {
+					Object.assign(authState, {
+						isAuthenticated: true,
+						user: storedUser,
+						token,
+						error: null,
+						isLoading: false
+					});
+					void signInToFirebase(token);
+				} else {
+					void updateAuthData(null, null, 'Could not restore your session. Please sign in again.');
 				}
-				void updateAuthData(null, null, errorMessage);
 			}
 		} else {
 			// Token expired or invalid
-			void updateAuthData(null, null, 'Session expired. Please log in again.');
+			if (restoreGeneration === authGeneration) {
+				void updateAuthData(null, null, 'Session expired. Please log in again.');
+			}
 		}
 	} else {
 		// No token found
+		if (restoreGeneration !== authGeneration) return;
 		void updateAuthData(null, null);
+	}
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<T>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(message)), ms);
+			})
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
 	}
 }
 
 // New: Firebase Sign-In Logic
 async function signInToFirebase(_sessionToken: string) {
+	const generation = authGeneration;
 	try {
 		console.log('[Firebase] Requesting custom token from backend...');
-		const response = await apiClient.getFirebaseToken(); // API client will use the sessionToken
+		const tokenRequestStart = now();
+		// Firebase realtime is ancillary. A stalled token request must not keep
+		// the auth overlay and every route inert indefinitely.
+		const response = await withTimeout(
+			apiClient.getFirebaseToken(),
+			5_000,
+			'Firebase token request timed out'
+		); // API client will use the sessionToken
+		logTiming('/auth/firebase-token', tokenRequestStart);
 		const firebaseToken = response.firebaseToken;
 
 		if (firebaseToken) {
+			// A logout may have advanced the generation while the token request
+			// was in flight. Never re-establish Firebase after that.
+			if (generation !== authGeneration) return;
 			console.log('[Firebase] Signing in with custom token...');
+			const signInStart = now();
 			const userCredential = await signInWithCustomToken(auth, firebaseToken);
+			if (generation !== authGeneration) {
+				// Only clear Firebase if this stale attempt is still the current
+				// identity; a newer login may already have replaced it.
+				if (auth.currentUser?.uid === userCredential.user.uid) {
+					await signOut(auth);
+				}
+				return;
+			}
+			logTiming('signInWithCustomToken', signInStart);
 			console.log('[Firebase] Silent sign-in successful. User is authenticated.', {
 				uid: userCredential.user.uid,
 				email: userCredential.user.email
@@ -187,15 +288,19 @@ async function signInToFirebase(_sessionToken: string) {
 
 // Logout function
 export async function logout() {
-	if (browser) {
-		window.google?.accounts?.id?.disableAutoSelect();
-	}
 	await updateAuthData(null, null);
 }
 
 // Define types for Google Sign-In Flow
 interface GoogleLoginPayload {
-	googleTokenId: string;
+	/** Legacy GIS credential. Kept optional for compatibility. */
+	googleTokenId?: string;
+	/** Server-side OAuth callback code. */
+	googleCode?: string;
+	/** Redirect URI registered with Google and sent to the backend. */
+	redirectUri?: string;
+	/** Signed OAuth state returned by the backend. */
+	oauthState?: string;
 	userTypeForNewUser?: 'customer' | 'expert' | 'supplier';
 }
 interface GoogleAuthResponse {
@@ -220,7 +325,7 @@ export async function sendOtp(
 	} catch (err: unknown) {
 		let errorMessage = 'Failed to send OTP. Please try again.';
 		let cooldownRemaining: number | undefined;
-		if (err instanceof ApiError) {
+		if (isApiErrorLike(err)) {
 			errorMessage = err.data?.message || errorMessage;
 			cooldownRemaining = err.data?.cooldownRemaining;
 		} else if (err instanceof Error) {
@@ -253,7 +358,7 @@ export async function verifyOtp(
 		}
 	} catch (err: unknown) {
 		let errorMessage = 'Verification failed. Please try again.';
-		if (err instanceof ApiError && err.data?.message) {
+		if (isApiErrorLike(err) && err.data?.message) {
 			errorMessage = err.data.message;
 		} else if (err instanceof Error) {
 			errorMessage = err.message;
@@ -267,21 +372,28 @@ export async function googleLogin(payload: GoogleLoginPayload): Promise<GoogleAu
 	authState.isLoading = true;
 	authState.error = null;
 	try {
+		const requestStart = now();
 		const response = await apiClient.googleLogin(payload);
+		logTiming('/auth/google', requestStart);
 		if (response.user && response.token) {
+			const updateAuthStart = now();
 			await updateAuthData(response.token, response.user);
+			logTiming('updateAuthData', updateAuthStart);
 			return response; // Return the full response including isNewUser
 		} else {
 			throw new Error('Google Sign-In response was incomplete.');
 		}
 	} catch (err: unknown) {
 		let errorMessage = 'Google Sign-In failed. Please try again later.';
-		if (err instanceof ApiError && err.data?.message) {
+		if (isApiErrorLike(err) && err.data?.message) {
 			errorMessage = err.data.message;
 		} else if (err instanceof Error) {
 			errorMessage = err.message;
 		}
 		await updateAuthData(null, null, errorMessage);
+		if (isApiErrorLike(err)) {
+			throw err;
+		}
 		throw new Error(errorMessage);
 	}
 }

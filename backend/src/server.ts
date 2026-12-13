@@ -1,5 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import { isAllowedAppOrigin } from './allowed-origins';
 import dotenv from 'dotenv';
 import path from 'path';
 import multer from 'multer';
@@ -69,7 +70,12 @@ console.log('--- END DIAGNOSTIC LOGGING ---');
 
 // Import API routes
 import apiRoutes, { chatFileUpload } from './routes';
-import { uploadFile, uploadAudioFile, uploadChatAttachment } from './file-storage';
+import {
+	FileValidationError,
+	uploadFile,
+	uploadAudioFile,
+	uploadChatAttachment
+} from './file-storage';
 import { authenticateToken, AuthenticatedRequest } from './auth';
 
 const app: Express = express();
@@ -85,34 +91,8 @@ const corsOptions = {
 		// Allow requests with no origin (mobile apps, curl, etc.)
 		if (!origin) return callback(null, true);
 
-		// Development origins
-		const developmentOrigins = [
-			'http://localhost:5173',
-			'http://localhost:3000',
-			'http://127.0.0.1:5173',
-			'http://127.0.0.1:3000'
-		];
-
-		// Production origins - from environment variables or hardcoded
-		const productionOrigins = [
-			// Add your production frontend URL here, e.g.:
-			'https://gefifi.at0.app'
-			// 'https://your-app-name.web.app', // If using Firebase Hosting
-		];
-
-		// Add origins from environment variable (comma-separated)
-		if (process.env.ALLOWED_ORIGINS) {
-			const envOrigins = process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim());
-			productionOrigins.push(...envOrigins);
-		}
-
-		const allowedOrigins =
-			process.env.NODE_ENV === 'production'
-				? productionOrigins
-				: [...developmentOrigins, ...productionOrigins];
-
-		// Check if origin is allowed
-		if (allowedOrigins.includes(origin)) {
+		// Use the same normalized comparison as the OAuth redirect allowlist.
+		if (isAllowedAppOrigin(origin)) {
 			return callback(null, true);
 		}
 
@@ -204,7 +184,7 @@ app.post(
 			console.error('File upload endpoint error:', error);
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during file upload.';
-			res.status(500).json({ message });
+			res.status(error instanceof FileValidationError ? 400 : 500).json({ message });
 		}
 	}
 );
@@ -248,7 +228,7 @@ app.post(
 			console.error('Voice upload endpoint error:', error);
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during voice upload.';
-			res.status(500).json({ message });
+			res.status(error instanceof FileValidationError ? 400 : 500).json({ message });
 		}
 	}
 );
@@ -308,8 +288,8 @@ app.post(
 			const message =
 				error instanceof Error ? error.message : 'An unknown error occurred during file upload.';
 
-			// Handle multer errors
-			if (message.includes('File type not allowed')) {
+			// Handle multer and content-validation errors
+			if (error instanceof FileValidationError || message.includes('File type not allowed')) {
 				return res.status(400).json({ message });
 			}
 			if (message.includes('File too large')) {

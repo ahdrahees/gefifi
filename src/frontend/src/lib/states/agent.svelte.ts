@@ -28,19 +28,27 @@ export const updateSessionEventsState = (sessionId: string, event: AgentEvent | 
 	for (const ev of newEvents) {
 		// Merge streaming partials into the placeholder event with the same id.
 		// ADK reuses `id` across all partial chunks of one model response and
-		// assigns a fresh `id` to every response, tool echo, etc. Keying by
-		// (invocationId, author) instead collapsed every turn of a run into a
-		// single bubble — each turn's final replaced the previous visible
-		// message, and tool echoes wiped the streaming placeholder (chat
-		// flashing). Fall back to (invocationId, author) only for events
-		// without an id; events with neither key are always appended.
-		const mergeKey = ev.id ?? (ev.invocationId ? `${ev.invocationId}:${ev.author}` : null);
-		const existingEventIndex =
-			mergeKey === null
-				? -1
-				: updatedEvents.findIndex(
-						(e) => (e.id ?? (e.invocationId ? `${e.invocationId}:${e.author}` : null)) === mergeKey
-					);
+		// assigns a fresh `id` to every response, tool echo, etc. For id-less
+		// events, only a text event may merge, and only into an existing
+		// text placeholder. Keying every id-less event by
+		// (invocationId, author) collapsed an approval function-response and
+		// its final text into one event, losing the approval.
+		const isTextEvent = (event: AgentEvent): boolean =>
+			Boolean(event.content?.parts?.some((part) => typeof part.text === 'string'));
+
+		let existingEventIndex = -1;
+		if (ev.id) {
+			existingEventIndex = updatedEvents.findIndex((event) => event.id === ev.id);
+		} else if (ev.invocationId && isTextEvent(ev)) {
+			existingEventIndex = updatedEvents.findIndex(
+				(event) =>
+					!event.id &&
+					event.partial === true &&
+					event.invocationId === ev.invocationId &&
+					event.author === ev.author &&
+					isTextEvent(event)
+			);
+		}
 
 		if (existingEventIndex !== -1) {
 			if (ev.partial) {

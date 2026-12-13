@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -224,8 +224,8 @@
 	}
 
 	// The (app) layout only mounts children after the session is restored, so
-	// navigation is the right place to start a customer-owned load.
-	afterNavigate(() => {
+	// an effect covers direct loads for this customer-owned form.
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 		if (!user || !token || user.userType !== 'customer') return;
@@ -248,7 +248,7 @@
 <svelte:window onbeforeunload={dirty ? handleBeforeUnload : undefined} />
 
 <svelte:head>
-	<title>Edit contract | GEFIFI</title>
+	<title>Edit contract · Gefifi</title>
 </svelte:head>
 
 <div class="mx-auto flex w-full max-w-3xl flex-col gap-5">

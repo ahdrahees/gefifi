@@ -95,10 +95,7 @@ router.post(
 				finalMessageContent = customMessageFromBody.trim();
 			} else if (predefinedMessageKey && typeof predefinedMessageKey === 'string') {
 				if (predefinedMessageKey === 'CUSTOMER_INTEREST_IN_PROVIDER') {
-					// Ensure targetUser is defined before accessing profile
-					const targetName =
-						targetUser?.profile?.fullName || targetUser?.email?.split('@')[0] || 'User';
-					finalMessageContent = `Hi ${targetName}, I'm interested in your services.`;
+					finalMessageContent = "Hi, I'm interested in your services.";
 				} else if (predefinedMessageKey === 'PROVIDER_INTEREST_IN_WORK_REQUEST') {
 					if (!workRequest) {
 						return res.status(400).json({
@@ -137,6 +134,7 @@ router.post(
 					(!workRequestId || chat.workRequestId === workRequestId) &&
 					(!materialRequestId || chat.materialRequestId === materialRequestId)
 			);
+			const hadExistingChat = Boolean(existingChat);
 
 			const now = new Date().toISOString();
 
@@ -155,7 +153,21 @@ router.post(
 				existingChat = await chatsDB.create(newChat as Chat);
 			}
 
-			if (existingChat && sender && targetUser) {
+			// A blank start on an existing conversation just opens it. Auto
+			// introductions are sent once, when the conversation is created;
+			// otherwise every visit would post another identical greeting. An
+			// existing but empty chat means a previous message write failed, so
+			// allow the retry to deliver it.
+			// A chat created moments ago is guaranteed empty; skip the extra read.
+			const existingChatIsEmpty =
+				hadExistingChat && existingChat
+					? !(await chatsDB.hasAnyInSubcollection(existingChat.id, 'messages'))
+					: true;
+			const shouldSendMessage =
+				existingChatIsEmpty ||
+				(typeof customMessageFromBody === 'string' && customMessageFromBody.trim() !== '');
+
+			if (existingChat && sender && targetUser && shouldSendMessage) {
 				const messageId = crypto.randomUUID();
 				const newMessage: Message = {
 					id: messageId,

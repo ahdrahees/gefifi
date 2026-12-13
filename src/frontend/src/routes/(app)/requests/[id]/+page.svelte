@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -128,7 +128,13 @@
 		formatStatus
 	} from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
+	import {
+		buildStatusActions,
+		selectedProviderId,
+		type StatusAction
+	} from '$lib/requests/status-actions';
 	import { safeUrl } from '$lib/safeUrl';
+	import { coarseLocation } from '$lib/utils/location';
 	import type {
 		AuthUser,
 		Chat,
@@ -226,6 +232,7 @@
 	let acceptQuoteId = $state<string | null>(null);
 	let isAccepting = $state(false);
 	let acceptError = $state('');
+	let expressingInterestId = $state<string | null>(null);
 	let statusAction = $state<StatusAction | null>(null);
 	let statusDialogOpen = $state(false);
 	let statusUpdating = $state(false);
@@ -253,119 +260,20 @@
 	const title = $derived(request?.title?.trim() || 'Untitled request');
 	const status = $derived(request?.status ?? '');
 	const statusVariant = $derived(requestStatusVariant(status));
-	type StatusAction = {
-		value: string;
-		label: string;
-		description: string;
-		destructive?: boolean;
-	};
-	const statusActions = $derived.by((): StatusAction[] => {
-		const userType = authState.user?.userType;
-		if (!request || !requestType || !userType) return [];
-
-		const actions: StatusAction[] = [];
-		const add = (action: StatusAction) => {
-			if (!actions.some((candidate) => candidate.value === action.value)) {
-				actions.push(action);
-			}
-		};
-
-		if (requestType === 'work') {
-			if (userType === 'customer') {
-				if (['open', 'in_discussion', 'awaiting_quotes'].includes(status)) {
-					add({
-						value: 'cancelled',
-						label: 'Cancel request',
-						description: 'This closes the request and stops new quotes. It cannot be undone.',
-						destructive: true
-					});
-				}
-				if (status === 'in_progress') {
-					add({
-						value: 'completed',
-						label: 'Accept completion',
-						description: 'This marks the work as completed and closes the active request.'
-					});
-					add({
-						value: 'disputed',
-						label: 'Report an issue',
-						description: 'This pauses completion and marks the request as disputed.'
-					});
-				}
-			}
-
-			if (userType === 'expert') {
-				if (status === 'contracted') {
-					add({
-						value: 'in_progress',
-						label: 'Start work',
-						description: 'This tells the customer that work has started.'
-					});
-				}
-				if (status === 'in_progress') {
-					add({
-						value: 'completed',
-						label: 'Mark work completed',
-						description: 'This asks the customer to review and accept the completed work.'
-					});
-					add({
-						value: 'disputed',
-						label: 'Report an issue',
-						description: 'This pauses completion and marks the request as disputed.'
-					});
-				}
-			}
-		}
-
-		if (requestType === 'material') {
-			if (userType === 'customer') {
-				if (['open', 'quoting', 'contracted'].includes(status)) {
-					add({
-						value: 'cancelled',
-						label: 'Cancel order',
-						description: 'This closes the material request and stops further quotes or delivery.'
-					});
-				}
-				if (status === 'contracted') {
-					add({
-						value: 'completed',
-						label: 'Mark received',
-						description: 'This marks the materials as received and completes the request.'
-					});
-				}
-			}
-
-			if (userType === 'supplier') {
-				if (status === 'ordered') {
-					add({
-						value: 'contracted',
-						label: 'Accept order',
-						description: 'This confirms that you will fulfil the material order.'
-					});
-				}
-				if (status === 'contracted') {
-					add({
-						value: 'completed',
-						label: 'Mark delivered',
-						description: 'This marks the order as delivered and asks the customer to confirm.'
-					});
-					add({
-						value: 'cancelled',
-						label: 'Cancel order',
-						description: 'This closes the material request and stops delivery.'
-					});
-				}
-			}
-		}
-
-		return actions;
-	});
+	const statusActions = $derived(
+		buildStatusActions({
+			requestType,
+			status,
+			userType: authState.user?.userType,
+			userId: authState.user?.id,
+			selectedProviderId: selectedProviderId(quotes, contract)
+		})
+	);
 	const location = $derived(
 		requestType === 'work'
 			? workRequest?.location?.trim() || ''
 			: materialRequest?.deliveryLocation?.trim() || ''
 	);
-	const locationLabel = $derived(location || 'Location not set');
 
 	const pageTitle = $derived(
 		!id || !requestType || notFound
@@ -465,6 +373,16 @@
 			userId
 		);
 	});
+	const locationLabel = $derived.by(() => {
+		if (!location) return 'Location not set';
+		// Providers who have not expressed interest get the area/city, not the
+		// full residential address. Customers and invited/interested providers
+		// continue to see the complete location.
+		if (isProvider && !providerIsInvited) {
+			return coarseLocation(location) || 'Location shared after interest';
+		}
+		return location;
+	});
 	const requestAcceptsNewQuotes = $derived.by(() => {
 		if (!request || !requestType) return false;
 		return QUOTABLE_STATUSES[requestType].includes(request.status);
@@ -539,7 +457,7 @@
 			rows.push({
 				key: 'location',
 				label: 'Location',
-				value: workRequest.location?.trim() || '—'
+				value: locationLabel
 			});
 		}
 
@@ -547,7 +465,7 @@
 			rows.push({
 				key: 'delivery-location',
 				label: 'Delivery location',
-				value: materialRequest.deliveryLocation?.trim() || '—'
+				value: locationLabel
 			});
 			rows.push({
 				key: 'delivery-date',
@@ -654,9 +572,9 @@
 		return events.filter((event) => Boolean(event.at)).sort((a, b) => timeOf(b.at) - timeOf(a.at));
 	});
 
-	// The (app) layout only renders children once the session is restored, so
-	// afterNavigate is safe to use for the first request. Refetch when the id,
-	// type, or signed-in user changes, and ignore stale in-flight responses.
+	// The (app) layout only mounts children once the session is restored, so an
+	// effect covers direct loads. Refetch when the id, type, or signed-in user
+	// changes, and ignore stale in-flight responses.
 	let loadedKey = '';
 	let resolvingKey = '';
 
@@ -689,7 +607,7 @@
 		}
 	}
 
-	afterNavigate(() => {
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 		const requestId = page.params.id ?? '';
@@ -785,12 +703,12 @@
 	}
 
 	function displayName(user: AuthUser): string {
-		return (
-			user.profile?.fullName?.trim() ||
-			user.profile?.companyName?.trim() ||
-			user.email?.split('@')[0] ||
-			'Provider'
-		);
+		const company = user.profile?.companyName?.trim();
+		const fullName = user.profile?.fullName?.trim();
+		if (user.userType === 'supplier') {
+			return company || fullName || user.email?.split('@')[0] || 'Supplier';
+		}
+		return fullName || company || user.email?.split('@')[0] || 'Provider';
 	}
 
 	function initialsOf(name: string): string {
@@ -1094,9 +1012,10 @@
 			!validityText ||
 			!Number.isFinite(parsedValidity) ||
 			!Number.isInteger(parsedValidity) ||
-			parsedValidity < 1
+			parsedValidity < 1 ||
+			parsedValidity > 3650
 		) {
-			errors.validityDays = 'Enter whole days, at least 1.';
+			errors.validityDays = 'Enter whole days between 1 and 3,650.';
 		}
 
 		quoteFormErrors = errors;
@@ -1215,7 +1134,14 @@
 
 		if (matches.length === 0) return null;
 
-		return matches.sort((a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt))[0];
+		// Show the live agreement rather than an older cancelled or terminated
+		// one when the request has more than one contract record.
+		const active = matches.filter(
+			(candidate) => !['cancelled', 'terminated'].includes(candidate.status)
+		);
+		return (active.length > 0 ? active : matches).sort(
+			(a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt)
+		)[0];
 	}
 
 	function buildChatMap(
@@ -1264,6 +1190,9 @@
 		chatMap.clear();
 		selectedForCompare.clear();
 		compareOpen = false;
+		statusDialogOpen = false;
+		statusAction = null;
+		statusError = '';
 		acceptDialogOpen = false;
 		acceptQuoteId = null;
 		isAccepting = false;
@@ -1349,7 +1278,22 @@
 			pruneCompareSelection();
 		} catch (error: unknown) {
 			if (sequence !== requestSequence) return;
-			quotesError = errorText(error, 'Could not load quotes for this request.');
+
+			// A provider who is not interested or has the wrong role cannot read
+			// the quote list. That is an expected read-only state, not a failed
+			// load; the header already explains how to become eligible.
+			const expectedProviderDenial =
+				isProvider &&
+				error instanceof ApiError &&
+				error.status === 403 &&
+				(!matchesProviderRole || !providerIsInvited);
+
+			if (expectedProviderDenial) {
+				quotes = [];
+				quotesError = '';
+			} else {
+				quotesError = errorText(error, 'Could not load quotes for this request.');
+			}
 		} finally {
 			if (sequence === requestSequence) isLoadingQuotes = false;
 		}
@@ -1425,6 +1369,97 @@
 		void loadQuotes(id, requestType, requestSequence);
 	}
 
+	async function refreshRequestAfterInterest(origin: {
+		requestId: string;
+		requestType: RequestType;
+	}): Promise<void> {
+		const sequence = requestSequence;
+		try {
+			const updated =
+				origin.requestType === 'work'
+					? ((await apiClient.getWorkRequestById(origin.requestId)) as WorkRequest)
+					: ((await apiClient.getMaterialRequestById(origin.requestId)) as MaterialRequest);
+			if (
+				sequence !== requestSequence ||
+				id !== origin.requestId ||
+				requestType !== origin.requestType
+			) {
+				return;
+			}
+			// Merge only the request data; an open quote draft stays untouched.
+			request = updated;
+		} catch (error: unknown) {
+			console.warn('Could not refresh the request after interest:', error);
+		}
+	}
+
+	async function expressInterest(): Promise<void> {
+		const userId = authState.user?.id;
+		if (!request || !requestType || !userId || expressingInterestId === request.id) return;
+		if (!matchesProviderRole || !requestAcceptsNewQuotes || providerIsInvited) return;
+
+		const origin = {
+			requestId: request.id,
+			requestType,
+			customerId: request.customerId,
+			sequence: requestSequence
+		};
+		expressingInterestId = origin.requestId;
+		try {
+			const result = await apiClient.sendInterest({
+				targetUserId: origin.customerId,
+				...(origin.requestType === 'work'
+					? { workRequestId: origin.requestId }
+					: { materialRequestId: origin.requestId }),
+				predefinedMessageKey:
+					origin.requestType === 'work'
+						? 'PROVIDER_INTEREST_IN_WORK_REQUEST'
+						: 'SUPPLIER_INTEREST_IN_MATERIAL_REQUEST'
+			});
+
+			// The user may have opened another request while interest was
+			// pending. Do not update another page or redirect to the old chat.
+			if (id !== origin.requestId || requestType !== origin.requestType) {
+				return;
+			}
+			if (requestSequence !== origin.sequence || request?.id !== origin.requestId) {
+				// The same request is open again after a reload. Fetch it so the
+				// new interest relationship is reflected; skip the old chat redirect.
+				toast.success('Interest sent', {
+					description: 'The customer can now see your profile and reply in chat.'
+				});
+				void refreshRequestAfterInterest(origin);
+				return;
+			}
+
+			if (requestType === 'work') {
+				request = {
+					...(request as WorkRequest),
+					interestedExperts: [...((request as WorkRequest).interestedExperts ?? []), userId]
+				} as WorkRequest;
+			} else {
+				request = {
+					...(request as MaterialRequest),
+					interestedSuppliers: [...((request as MaterialRequest).interestedSuppliers ?? []), userId]
+				} as MaterialRequest;
+			}
+
+			toast.success('Interest sent', {
+				description: 'The customer can now see your profile and reply in chat.'
+			});
+			if (result?.chatId) {
+				await goto(resolve(`/chat/${result.chatId}` as '/chat'));
+			}
+		} catch (error: unknown) {
+			toast.error('Could not express interest', {
+				description:
+					error instanceof Error && error.message ? error.message : 'Please try again in a moment.'
+			});
+		} finally {
+			if (expressingInterestId === origin.requestId) expressingInterestId = null;
+		}
+	}
+
 	function openStatusAction(action: StatusAction): void {
 		if (statusUpdating) return;
 		statusAction = action;
@@ -1435,15 +1470,31 @@
 	async function confirmStatusAction(): Promise<void> {
 		if (!statusAction || !request || !requestType || statusUpdating) return;
 
-		const nextStatus = statusAction.value;
+		const origin = {
+			id: request.id,
+			type: requestType,
+			sequence: requestSequence,
+			title,
+			action: statusAction
+		};
+		const nextStatus = origin.action.value;
 		statusUpdating = true;
 		statusError = '';
 
 		try {
-			if (requestType === 'work') {
-				await apiClient.updateWorkRequestStatus(request.id, nextStatus);
+			if (origin.type === 'work') {
+				await apiClient.updateWorkRequestStatus(origin.id, nextStatus);
 			} else {
-				await apiClient.updateMaterialRequestStatus(request.id, nextStatus);
+				await apiClient.updateMaterialRequestStatus(origin.id, nextStatus);
+			}
+
+			if (requestSequence !== origin.sequence || id !== origin.id || requestType !== origin.type) {
+				// If the same request is open again, reload it so this committed
+				// update is not hidden by a reload that started earlier.
+				if (id === origin.id && requestType === origin.type) {
+					void loadRequest(origin.id, origin.type);
+				}
+				return;
 			}
 
 			request = {
@@ -1454,15 +1505,25 @@
 
 			statusDialogOpen = false;
 			toast.success('Request updated', {
-				description: `${statusAction.label} · ${title}`
+				description: `${origin.action.label} · ${origin.title}`
 			});
 			statusAction = null;
 
-			if (id) {
-				void loadContract(id, requestType, requestSequence);
-			}
+			void loadContract(origin.id, origin.type, origin.sequence);
 		} catch (error: unknown) {
-			statusError = errorText(error, 'Could not update this request.');
+			const message = errorText(error, 'Could not update this request.');
+			const stillSameDialog =
+				statusDialogOpen &&
+				id === origin.id &&
+				requestType === origin.type &&
+				statusAction === origin.action;
+			if (stillSameDialog) {
+				statusError = message;
+			} else {
+				toast.error('Request update failed', {
+					description: `${origin.action.label} · ${origin.title}: ${message}`
+				});
+			}
 		} finally {
 			statusUpdating = false;
 		}
@@ -1750,6 +1811,18 @@
 							{action.label}
 						</Button>
 					{/each}
+					{#if isProvider && matchesProviderRole && requestAcceptsNewQuotes && !providerIsInvited}
+						<Button
+							variant="outline"
+							class="btn-secondary"
+							onclick={expressInterest}
+							loading={Boolean(request && expressingInterestId === request.id)}
+							loadingText="Sending…"
+						>
+							<PaperPlaneTiltIcon aria-hidden="true" />
+							Express interest
+						</Button>
+					{/if}
 					{#if isCustomer && status === 'open'}
 						<Button variant="outline" class="btn-secondary">
 							{#snippet asChild(props)}
@@ -1777,25 +1850,29 @@
 			size="sm"
 			variant="line"
 		>
-			<TabsList class="w-full overflow-x-auto">
+			<TabsList class="w-full gap-0 overflow-x-auto">
 				<TabsIndicator />
-				<TabsTrigger value="overview">Overview</TabsTrigger>
-				<TabsTrigger value="quotes">
+				<TabsTrigger value="overview" class="px-2">Overview</TabsTrigger>
+				<TabsTrigger value="quotes" class="px-2">
 					Quotes
 					{#if !isLoadingQuotes && !quotesError}
-						<Badge size="sm" variant="secondary">{quotes.length}</Badge>
+						<Badge size="sm" variant="secondary" class="hidden sm:inline-flex"
+							>{quotes.length}</Badge
+						>
 					{/if}
 				</TabsTrigger>
 				{#if isCustomer}
-					<TabsTrigger value="interested">
+					<TabsTrigger value="interested" class="px-2">
 						Interested
 						{#if interestedIds.length > 0}
-							<Badge size="sm" variant="secondary">{interestedIds.length}</Badge>
+							<Badge size="sm" variant="secondary" class="hidden sm:inline-flex"
+								>{interestedIds.length}</Badge
+							>
 						{/if}
 					</TabsTrigger>
 				{/if}
-				<TabsTrigger value="contract">Contract</TabsTrigger>
-				<TabsTrigger value="activity">Activity</TabsTrigger>
+				<TabsTrigger value="contract" class="px-2">Contract</TabsTrigger>
+				<TabsTrigger value="activity" class="px-2">Activity</TabsTrigger>
 			</TabsList>
 
 			<TabsContent value="overview" class="pt-4">
@@ -1989,14 +2066,12 @@
 								<AlertTitle>Quote accepted</AlertTitle>
 								<AlertDescription>
 									{#if isCustomer}
-										{quoteProvider(acceptedQuote)} was selected for
-										{formatMoney(acceptedQuote.amount, acceptedQuote.currency)}. All other quotes
-										for this request were rejected, and the request is contracted.
+										{quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
+											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}. All
+										other quotes for this request were rejected, and the request is contracted.
 									{:else}
-										This request is contracted. {quoteProvider(acceptedQuote)} was selected for {formatMoney(
-											acceptedQuote.amount,
-											acceptedQuote.currency
-										)}.
+										This request is contracted. {quoteProvider(acceptedQuote)} was selected{#if acceptedQuote.amount !== undefined && acceptedQuote.amount !== null}{' '}
+											for {formatMoney(acceptedQuote.amount, acceptedQuote.currency)}{/if}.
 									{/if}
 								</AlertDescription>
 							</AlertContent>
@@ -2052,103 +2127,168 @@
 						</div>
 					{/if}
 
-					<TableScrollArea>
-						<Table size="sm">
-							<TableHeader>
-								<TableRow>
+					<div class="grid gap-3 sm:hidden">
+						{#each quotes as quote (quote.id)}
+							{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
+							{@const comparable = isComparableQuote(quote)}
+							<Card size="sm">
+								<CardBody class="flex flex-col gap-3">
+									<div class="flex items-start justify-between gap-3">
+										<div class="min-w-0">
+											<p class="body-sm-strong text-ink break-words">{quoteProvider(quote)}</p>
+											<p class="caption text-muted-foreground break-words">
+												{quote.title?.trim() || 'Quote'}
+											</p>
+										</div>
+										<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
+											{formatStatus(quote.status)}
+										</Badge>
+									</div>
+									<dl class="grid grid-cols-2 gap-x-3 gap-y-2">
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Amount</dt>
+											<dd class="data-value text-ink">
+												{formatMoney(quote.amount, quote.currency)}
+											</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Validity</dt>
+											<dd class="data-value text-ink">{quoteValidity(quote)}</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Version</dt>
+											<dd class="data-value text-ink">v{quote.version ?? 1}</dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="eyebrow-mono">Submitted</dt>
+											<dd class="data-value text-ink">{formatDate(quote.submittedAt)}</dd>
+										</div>
+									</dl>
 									{#if isCustomer && !acceptedQuote}
-										<TableColumnHeader class="w-10">
-											<span class="sr-only">Compare</span>
-										</TableColumnHeader>
+										<div class="flex items-center gap-2">
+											<Checkbox
+												size="sm"
+												checked={selectedForCompare.has(quote.id)}
+												disabled={!comparable || isCompareCheckboxDisabled(quote)}
+												onCheckedChange={(details) =>
+													toggleCompare(quote.id, details.checked === true)}
+												aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
+											/>
+											<span class="caption text-muted-foreground">Compare</span>
+										</div>
+										{#if reason}
+											<p class="caption text-muted-foreground">{reason}</p>
+										{:else}
+											<Button size="sm" class="self-start" onclick={() => openAcceptDialog(quote)}>
+												<CheckCircleIcon aria-hidden="true" />
+												Accept quote
+											</Button>
+										{/if}
 									{/if}
-									<TableColumnHeader>Provider</TableColumnHeader>
-									<TableColumnHeader numeric>Amount</TableColumnHeader>
-									<TableColumnHeader>Validity</TableColumnHeader>
-									<TableColumnHeader>Version</TableColumnHeader>
-									<TableColumnHeader>Status</TableColumnHeader>
-									<TableColumnHeader>Submitted</TableColumnHeader>
-									{#if isCustomer && !acceptedQuote}
-										<TableColumnHeader>Decision</TableColumnHeader>
-									{/if}
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{#each quotes as quote (quote.id)}
-									{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
-									{@const comparable = isComparableQuote(quote)}
+								</CardBody>
+							</Card>
+						{/each}
+					</div>
+
+					<div class="hidden sm:block">
+						<TableScrollArea>
+							<Table size="sm">
+								<TableHeader>
 									<TableRow>
 										{#if isCustomer && !acceptedQuote}
-											<TableCell>
-												<Checkbox
-													size="sm"
-													checked={selectedForCompare.has(quote.id)}
-													disabled={!comparable || isCompareCheckboxDisabled(quote)}
-													onCheckedChange={(details) =>
-														toggleCompare(quote.id, details.checked === true)}
-													aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
-													title={!comparable
-														? 'Only submitted or under-review quotes can be compared.'
-														: isCompareCheckboxDisabled(quote)
-															? 'You can compare up to 3 quotes.'
-															: undefined}
-												/>
-											</TableCell>
+											<TableColumnHeader class="w-10">
+												<span class="sr-only">Compare</span>
+											</TableColumnHeader>
 										{/if}
-										<TableCell>
-											<span class="body-sm-strong text-ink block">
-												{quoteProvider(quote)}
-											</span>
-											<span class="caption text-muted-foreground block truncate">
-												{quote.title?.trim() || 'Quote'}
-											</span>
-										</TableCell>
-										<TableCell numeric>
-											<span class="data-value">{formatMoney(quote.amount, quote.currency)}</span>
-										</TableCell>
-										<TableCell>
-											<span class="data-value whitespace-nowrap">{quoteValidity(quote)}</span>
-										</TableCell>
-										<TableCell>
-											<span class="data-value">v{quote.version ?? 1}</span>
-										</TableCell>
-										<TableCell>
-											<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
-												{formatStatus(quote.status)}
-											</Badge>
-										</TableCell>
-										<TableCell>
-											<span class="data-value text-muted-foreground whitespace-nowrap">
-												{formatDate(quote.submittedAt)}
-											</span>
-										</TableCell>
+										<TableColumnHeader>Provider</TableColumnHeader>
+										<TableColumnHeader numeric>Amount</TableColumnHeader>
+										<TableColumnHeader>Validity</TableColumnHeader>
+										<TableColumnHeader>Version</TableColumnHeader>
+										<TableColumnHeader>Status</TableColumnHeader>
+										<TableColumnHeader>Submitted</TableColumnHeader>
 										{#if isCustomer && !acceptedQuote}
-											<TableCell>
-												{#if reason}
-													<Button
-														size="xs"
-														variant="outline"
-														class="btn-secondary"
-														disabled
-														title={reason}
-													>
-														Accept
-													</Button>
-													<span class="caption text-muted-foreground mt-1 block min-w-40">
-														{reason}
-													</span>
-												{:else}
-													<Button size="xs" onclick={() => openAcceptDialog(quote)}>
-														<CheckCircleIcon aria-hidden="true" />
-														Accept
-													</Button>
-												{/if}
-											</TableCell>
+											<TableColumnHeader>Decision</TableColumnHeader>
 										{/if}
 									</TableRow>
-								{/each}
-							</TableBody>
-						</Table>
-					</TableScrollArea>
+								</TableHeader>
+								<TableBody>
+									{#each quotes as quote (quote.id)}
+										{@const reason = isCustomer && !acceptedQuote ? acceptBlockReason(quote) : null}
+										{@const comparable = isComparableQuote(quote)}
+										<TableRow>
+											{#if isCustomer && !acceptedQuote}
+												<TableCell>
+													<Checkbox
+														size="sm"
+														checked={selectedForCompare.has(quote.id)}
+														disabled={!comparable || isCompareCheckboxDisabled(quote)}
+														onCheckedChange={(details) =>
+															toggleCompare(quote.id, details.checked === true)}
+														aria-label={`Select ${quoteProvider(quote)} quote for comparison`}
+														title={!comparable
+															? 'Only submitted or under-review quotes can be compared.'
+															: isCompareCheckboxDisabled(quote)
+																? 'You can compare up to 3 quotes.'
+																: undefined}
+													/>
+												</TableCell>
+											{/if}
+											<TableCell>
+												<span class="body-sm-strong text-ink block">
+													{quoteProvider(quote)}
+												</span>
+												<span class="caption text-muted-foreground block truncate">
+													{quote.title?.trim() || 'Quote'}
+												</span>
+											</TableCell>
+											<TableCell numeric>
+												<span class="data-value">{formatMoney(quote.amount, quote.currency)}</span>
+											</TableCell>
+											<TableCell>
+												<span class="data-value whitespace-nowrap">{quoteValidity(quote)}</span>
+											</TableCell>
+											<TableCell>
+												<span class="data-value">v{quote.version ?? 1}</span>
+											</TableCell>
+											<TableCell>
+												<Badge size="sm" variant={quoteStatusVariant(quote.status)}>
+													{formatStatus(quote.status)}
+												</Badge>
+											</TableCell>
+											<TableCell>
+												<span class="data-value text-muted-foreground whitespace-nowrap">
+													{formatDate(quote.submittedAt)}
+												</span>
+											</TableCell>
+											{#if isCustomer && !acceptedQuote}
+												<TableCell>
+													{#if reason}
+														<Button
+															size="xs"
+															variant="outline"
+															class="btn-secondary"
+															disabled
+															title={reason}
+														>
+															Accept
+														</Button>
+														<span class="caption text-muted-foreground mt-1 block min-w-40">
+															{reason}
+														</span>
+													{:else}
+														<Button size="xs" onclick={() => openAcceptDialog(quote)}>
+															<CheckCircleIcon aria-hidden="true" />
+															Accept
+														</Button>
+													{/if}
+												</TableCell>
+											{/if}
+										</TableRow>
+									{/each}
+								</TableBody>
+							</Table>
+						</TableScrollArea>
+					</div>
 					<p class="caption text-muted-foreground mt-2">
 						{#if isCustomer}
 							{#if acceptedQuote}
@@ -2385,75 +2525,6 @@
 								</DrawerContent>
 							</DrawerPositioner>
 						</Drawer>
-
-						<Dialog bind:open={statusDialogOpen}>
-							<DialogBackdrop />
-							<DialogPositioner>
-								<DialogContent size="sm">
-									<DialogHeader>
-										<DialogTitle class="display-sm"
-											>{statusAction?.label ?? 'Update request'}</DialogTitle
-										>
-										<DialogCloseIcon />
-										<DialogDescription class="body-sm">
-											{statusAction?.description ?? 'Review this change before confirming.'}
-										</DialogDescription>
-									</DialogHeader>
-									<DialogBody class="space-y-3">
-										<Alert status={statusAction?.destructive ? 'warning' : 'info'}>
-											<AlertIndicator>
-												{#if statusAction?.destructive}
-													<WarningCircleIcon aria-hidden="true" />
-												{:else}
-													<CheckCircleIcon aria-hidden="true" />
-												{/if}
-											</AlertIndicator>
-											<AlertContent>
-												<AlertTitle>{title}</AlertTitle>
-												<AlertDescription>
-													{statusAction?.destructive
-														? 'This changes the request for everyone involved.'
-														: `The request will move to ${formatStatus(statusAction?.value ?? '')}.`}
-												</AlertDescription>
-											</AlertContent>
-										</Alert>
-										{#if statusError}
-											<Alert status="error">
-												<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
-												<AlertContent>
-													<AlertTitle>Could not update this request</AlertTitle>
-													<AlertDescription>{statusError}</AlertDescription>
-												</AlertContent>
-											</Alert>
-										{/if}
-									</DialogBody>
-									<DialogFooter>
-										<DialogCloseTrigger>
-											{#snippet asChild(props)}
-												<Button
-													{...props()}
-													variant="outline"
-													class="btn-secondary"
-													disabled={statusUpdating}
-												>
-													Cancel
-												</Button>
-											{/snippet}
-										</DialogCloseTrigger>
-										<Button
-											variant={statusAction?.destructive ? 'outline' : 'default'}
-											class={statusAction?.destructive ? 'text-danger-ink' : ''}
-											onclick={confirmStatusAction}
-											loading={statusUpdating}
-											loadingText="Updating"
-											disabled={!statusAction || statusUpdating}
-										>
-											{statusAction?.label ?? 'Confirm'}
-										</Button>
-									</DialogFooter>
-								</DialogContent>
-							</DialogPositioner>
-						</Dialog>
 
 						<Dialog bind:open={acceptDialogOpen}>
 							<DialogBackdrop />
@@ -3041,6 +3112,73 @@
 				{/if}
 			</TabsContent>
 		</Tabs>
+
+		<Dialog bind:open={statusDialogOpen}>
+			<DialogBackdrop />
+			<DialogPositioner>
+				<DialogContent size="sm">
+					<DialogHeader>
+						<DialogTitle class="display-sm">{statusAction?.label ?? 'Update request'}</DialogTitle>
+						<DialogCloseIcon />
+						<DialogDescription class="body-sm">
+							{statusAction?.description ?? 'Review this change before confirming.'}
+						</DialogDescription>
+					</DialogHeader>
+					<DialogBody class="space-y-3">
+						<Alert status={statusAction?.destructive ? 'warning' : 'info'}>
+							<AlertIndicator>
+								{#if statusAction?.destructive}
+									<WarningCircleIcon aria-hidden="true" />
+								{:else}
+									<CheckCircleIcon aria-hidden="true" />
+								{/if}
+							</AlertIndicator>
+							<AlertContent>
+								<AlertTitle>{title}</AlertTitle>
+								<AlertDescription>
+									{statusAction?.destructive
+										? 'This changes the request for everyone involved.'
+										: `The request will move to ${formatStatus(statusAction?.value ?? '')}.`}
+								</AlertDescription>
+							</AlertContent>
+						</Alert>
+						{#if statusError}
+							<Alert status="error">
+								<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+								<AlertContent>
+									<AlertTitle>Could not update this request</AlertTitle>
+									<AlertDescription>{statusError}</AlertDescription>
+								</AlertContent>
+							</Alert>
+						{/if}
+					</DialogBody>
+					<DialogFooter>
+						<DialogCloseTrigger>
+							{#snippet asChild(props)}
+								<Button
+									{...props()}
+									variant="outline"
+									class="btn-secondary"
+									disabled={statusUpdating}
+								>
+									Cancel
+								</Button>
+							{/snippet}
+						</DialogCloseTrigger>
+						<Button
+							variant={statusAction?.destructive ? 'outline' : 'default'}
+							class={statusAction?.destructive ? 'text-danger-ink' : ''}
+							onclick={confirmStatusAction}
+							loading={statusUpdating}
+							loadingText="Updating"
+							disabled={!statusAction || statusUpdating}
+						>
+							{statusAction?.label ?? 'Confirm'}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</DialogPositioner>
+		</Dialog>
 	{:else}
 		<Empty class="border-hairline-strong bg-surface rounded-lg border-dashed px-6 py-12">
 			<EmptyIcon class="text-muted-foreground bg-transparent p-0">

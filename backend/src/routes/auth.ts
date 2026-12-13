@@ -4,10 +4,13 @@ import { User, UserProfile } from '../interfaces';
 import { generateToken, authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import crypto from 'crypto';
 import { OAuth2Client, TokenPayload } from 'google-auth-library';
+import jwt from 'jsonwebtoken';
 import { validateProfileData } from './shared/validation';
 import { getGoogleAudiences } from './shared/google-audience';
+import { isAllowedAppOrigin } from '../allowed-origins';
 import { otpService } from '../services/otp';
 import admin from 'firebase-admin';
+import { isUserType } from '../user-type';
 
 // Initialize databases
 const usersDB = new FirestoreCollection<User>('users');
@@ -17,9 +20,6 @@ const router = Router();
 // The audience is supplied explicitly to verifyIdToken, so the client itself
 // does not need a configured client ID at module load.
 const googleClient = new OAuth2Client();
-
-const isUserType = (value: unknown): value is User['userType'] =>
-	typeof value === 'string' && ['customer', 'expert', 'supplier'].includes(value);
 
 // Log only the message. Error objects from Google/Firestore can carry request
 // details we do not want in logs.
@@ -35,6 +35,81 @@ const describeVerificationFailure = (error: unknown): string => {
 	if (/signature|segment|envelope|payload/i.test(message)) return 'malformed token';
 	return 'token rejected';
 };
+
+// --- Google OAuth (server-side redirect) ---
+
+const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const OAUTH_STATE_PURPOSE = 'google_oauth';
+const OAUTH_STATE_TTL = '10m';
+
+type OAuthState = {
+	purpose: typeof OAUTH_STATE_PURPOSE;
+	role: User['userType'];
+	redirectUri: string;
+	nonce: string;
+};
+
+function signOAuthState(state: Omit<OAuthState, 'purpose'>): string {
+	const secret = process.env.JWT_SECRET;
+	if (!secret) throw new Error('JWT_SECRET is not configured.');
+	return jwt.sign({ ...state, purpose: OAUTH_STATE_PURPOSE }, secret, {
+		expiresIn: OAUTH_STATE_TTL
+	});
+}
+
+export function verifyOAuthState(value: string): OAuthState | null {
+	const secret = process.env.JWT_SECRET;
+	if (!secret) return null;
+	try {
+		const payload = jwt.verify(value, secret) as jwt.JwtPayload & Partial<OAuthState>;
+		if (payload.purpose !== OAUTH_STATE_PURPOSE) return null;
+		if (!isUserType(payload.role)) return null;
+		if (typeof payload.redirectUri !== 'string' || !payload.redirectUri) return null;
+		if (!isValidOAuthNonce(payload.nonce)) return null;
+		return {
+			purpose: OAUTH_STATE_PURPOSE,
+			role: payload.role,
+			redirectUri: payload.redirectUri,
+			nonce: payload.nonce
+		};
+	} catch {
+		return null;
+	}
+}
+
+export function isAllowedOAuthRedirect(redirectUri: string): boolean {
+	try {
+		const url = new URL(redirectUri);
+		if (url.pathname !== '/auth/callback') return false;
+		if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+		return isAllowedAppOrigin(url.origin);
+	} catch {
+		return false;
+	}
+}
+
+const isValidOAuthNonce = (value: unknown): value is string =>
+	typeof value === 'string' && value.length >= 16 && value.length <= 128;
+
+function getGoogleOAuthClientId(): string | null {
+	// The configured value may be a comma-separated audience list; OAuth needs
+	// the primary client id only.
+	return getGoogleAudiences()[0] ?? null;
+}
+
+async function exchangeGoogleCode(code: string, redirectUri: string): Promise<string> {
+	const clientId = getGoogleOAuthClientId();
+	const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+	if (!clientId || !clientSecret) {
+		throw new Error('Google OAuth is not configured on the server.');
+	}
+	const client = new OAuth2Client(clientId, clientSecret);
+	const { tokens } = await client.getToken({ code, redirect_uri: redirectUri });
+	if (!tokens.id_token) {
+		throw new Error('Google did not return an ID token.');
+	}
+	return tokens.id_token;
+}
 
 // --- Authentication Routes ---
 
@@ -194,6 +269,8 @@ export interface GoogleSignInDependencies {
 		idToken: string,
 		audience: string[]
 	) => Promise<{ getPayload: () => TokenPayload | undefined }>;
+	exchangeCode: (code: string, redirectUri: string) => Promise<string>;
+	verifyOAuthState: (state: string) => OAuthState | null;
 	generateToken: typeof generateToken;
 	getGoogleAudiences: () => string[];
 	createUserId: () => string;
@@ -203,6 +280,8 @@ export interface GoogleSignInDependencies {
 const defaultGoogleSignInDependencies: GoogleSignInDependencies = {
 	usersDB,
 	verifyIdToken: (idToken, audience) => googleClient.verifyIdToken({ idToken, audience }),
+	exchangeCode: exchangeGoogleCode,
+	verifyOAuthState,
 	generateToken,
 	getGoogleAudiences,
 	createUserId: () => crypto.randomUUID(),
@@ -220,10 +299,45 @@ export const createGoogleSignInHandler = (
 	const deps = { ...defaultGoogleSignInDependencies, ...overrides };
 
 	return async (req: Request, res: Response) => {
-		const { googleTokenId, userTypeForNewUser, profileForNewUser } = req.body ?? {};
+		const { googleTokenId, googleCode, oauthState, userTypeForNewUser, profileForNewUser } =
+			req.body ?? {};
 
-		if (typeof googleTokenId !== 'string' || !googleTokenId.trim()) {
-			return res.status(400).json({ message: 'Google ID Token is required.' });
+		let resolvedGoogleToken =
+			typeof googleTokenId === 'string' && googleTokenId.trim() ? googleTokenId.trim() : '';
+		let stateRole: User['userType'] | undefined;
+
+		if (!resolvedGoogleToken) {
+			if (
+				typeof googleCode !== 'string' ||
+				!googleCode.trim() ||
+				typeof oauthState !== 'string' ||
+				!oauthState
+			) {
+				return res
+					.status(400)
+					.json({ message: 'Google ID Token or authorization code is required.' });
+			}
+			const oauthStatePayload = deps.verifyOAuthState(oauthState);
+			if (!oauthStatePayload) {
+				return res
+					.status(401)
+					.json({ message: 'Google sign-in state is invalid or expired. Please try again.' });
+			}
+			stateRole = oauthStatePayload.role;
+			try {
+				resolvedGoogleToken = await deps.exchangeCode(
+					googleCode.trim(),
+					oauthStatePayload.redirectUri
+				);
+			} catch (exchangeError: unknown) {
+				console.warn(
+					'Google OAuth code exchange failed:',
+					describeVerificationFailure(exchangeError)
+				);
+				return res
+					.status(401)
+					.json({ message: 'Google sign-in could not be completed. Please try again.' });
+			}
 		}
 
 		// Resolve the audience at request time so the route does not depend on
@@ -239,7 +353,7 @@ export const createGoogleSignInHandler = (
 			// bad credential (401), not an internal server failure (500).
 			let ticket;
 			try {
-				ticket = await deps.verifyIdToken(googleTokenId.trim(), googleAudiences);
+				ticket = await deps.verifyIdToken(resolvedGoogleToken, googleAudiences);
 			} catch (verificationError: unknown) {
 				console.warn(
 					'Google ID token verification failed:',
@@ -354,7 +468,18 @@ export const createGoogleSignInHandler = (
 			} else {
 				// --- New User Registration Flow ---
 				isNewUser = true; // Set the flag to true
-				if (!isUserType(userTypeForNewUser)) {
+				if (
+					stateRole &&
+					typeof userTypeForNewUser === 'string' &&
+					userTypeForNewUser &&
+					userTypeForNewUser !== stateRole
+				) {
+					return res.status(400).json({
+						message: 'The requested account type does not match this sign-in.'
+					});
+				}
+				const effectiveUserType = stateRole ?? userTypeForNewUser;
+				if (!isUserType(effectiveUserType)) {
 					return res.status(400).json({
 						message:
 							"This Google account is not registered. Please provide a 'userTypeForNewUser' (customer, expert, or supplier) to create a new account."
@@ -377,7 +502,7 @@ export const createGoogleSignInHandler = (
 					...(profileForNewUser || {}) // Merge any additional profile data from frontend
 				};
 
-				const profileValidation = validateProfileData(profileData, userTypeForNewUser);
+				const profileValidation = validateProfileData(profileData, effectiveUserType);
 				if (!profileValidation.valid) {
 					return res.status(400).json({ message: profileValidation.message });
 				}
@@ -387,7 +512,7 @@ export const createGoogleSignInHandler = (
 					id: newUserId,
 					email: normalizedEmail,
 					googleId,
-					userType: userTypeForNewUser,
+					userType: effectiveUserType,
 					profile: profileValidation.validatedProfile,
 					createdAt: now,
 					updatedAt: now,
@@ -434,6 +559,39 @@ export const createGoogleSignInHandler = (
 		}
 	};
 };
+
+router.get('/auth/google/start', (req, res) => {
+	try {
+		const role = req.query.role;
+		const redirectUri = typeof req.query.redirect_uri === 'string' ? req.query.redirect_uri : '';
+		const nonce = typeof req.query.nonce === 'string' ? req.query.nonce.trim() : '';
+		if (!isUserType(role)) {
+			return res.status(400).json({ message: 'A valid role is required.' });
+		}
+		if (!redirectUri || !isAllowedOAuthRedirect(redirectUri)) {
+			return res.status(400).json({ message: 'A valid app redirect URI is required.' });
+		}
+		if (!isValidOAuthNonce(nonce)) {
+			return res.status(400).json({ message: 'A valid sign-in nonce is required.' });
+		}
+		const clientId = getGoogleOAuthClientId();
+		if (!clientId || !process.env.GOOGLE_CLIENT_SECRET?.trim()) {
+			return res.status(500).json({ message: 'Google OAuth is not configured on the server.' });
+		}
+		const state = signOAuthState({ role, redirectUri, nonce });
+		const authorizeUrl = new URL(GOOGLE_AUTHORIZE_URL);
+		authorizeUrl.searchParams.set('client_id', clientId);
+		authorizeUrl.searchParams.set('redirect_uri', redirectUri);
+		authorizeUrl.searchParams.set('response_type', 'code');
+		authorizeUrl.searchParams.set('scope', 'openid email profile');
+		authorizeUrl.searchParams.set('state', state);
+		authorizeUrl.searchParams.set('prompt', 'select_account');
+		return res.redirect(authorizeUrl.toString());
+	} catch (error) {
+		console.error('Google OAuth start failed:', describeError(error));
+		return res.status(500).json({ message: 'Could not start Google sign-in. Please try again.' });
+	}
+});
 
 router.post('/auth/google', createGoogleSignInHandler());
 

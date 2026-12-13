@@ -282,7 +282,10 @@
 	<span class="sr-only" aria-live="polite">{dictation.announcement}</span>
 
 	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
-		<p class="caption text-muted-foreground">Enter to send · Shift + Enter for a new line</p>
+		<p class="caption text-muted-foreground">
+			<span class="hidden [@media(pointer:coarse)]:inline">Tap send to submit</span>
+			<span class="[@media(pointer:coarse)]:hidden">Enter to send · Shift + Enter for a new line</span>
+		</p>
 		{#if context?.title}
 			<p class="caption text-muted-foreground min-w-0 truncate">Context: {context.title}</p>
 		{/if}

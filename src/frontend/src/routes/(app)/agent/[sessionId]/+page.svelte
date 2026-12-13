@@ -5,4 +5,8 @@
 	const sessionId = $derived(page.params.sessionId ?? null);
 </script>
 
+<svelte:head>
+	<title>Ask Gefifi · Gefifi</title>
+</svelte:head>
+
 <AgentWorkspace {sessionId} />

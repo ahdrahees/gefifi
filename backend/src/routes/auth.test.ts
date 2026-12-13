@@ -17,6 +17,9 @@ const state = {
 	verifyError: null as Error | null,
 	payload: null as TokenPayload | null,
 	verifyCalls: [] as Array<{ idToken: string; audience: string[] }>,
+	exchangeCalls: [] as Array<{ code: string; redirectUri: string }>,
+	exchangeError: null as Error | null,
+	oauthState: 'valid-oauth-state',
 	firebaseApps: [] as unknown[],
 	firebaseError: null as Error | null
 };
@@ -38,6 +41,9 @@ const resetState = () => {
 		picture: 'https://example.com/avatar.png'
 	};
 	state.verifyCalls = [];
+	state.exchangeCalls = [];
+	state.exchangeError = null;
+	state.oauthState = 'valid-oauth-state';
 	state.firebaseApps = [];
 	state.firebaseError = null;
 };
@@ -70,6 +76,20 @@ const googleHandler = createGoogleSignInHandler({
 		if (state.verifyError) throw state.verifyError;
 		return { getPayload: () => state.payload ?? undefined };
 	},
+	exchangeCode: async (code, redirectUri) => {
+		state.exchangeCalls.push({ code, redirectUri });
+		if (state.exchangeError) throw state.exchangeError;
+		return 'code-id-token';
+	},
+	verifyOAuthState: (value) =>
+		value === state.oauthState
+			? {
+					purpose: 'google_oauth',
+					role: 'customer',
+					redirectUri: 'https://app.test/auth/callback',
+					nonce: 'test-browser-nonce'
+				}
+			: null,
 	generateToken: (user) => {
 		if (state.failGenerateToken) throw new Error('JWT_SECRET is not configured');
 		return `jwt-${user.id}`;
@@ -159,10 +179,52 @@ describe('POST /api/auth/google', () => {
 	test('returns 400 when the Google token is missing or not a string', async () => {
 		const missing = await postJson('/api/auth/google', {});
 		expect(missing.status).toBe(400);
-		expect(missing.body.message).toBe('Google ID Token is required.');
+		expect(missing.body.message).toBe('Google ID Token or authorization code is required.');
 
 		const wrongType = await postJson('/api/auth/google', { googleTokenId: 123 });
 		expect(wrongType.status).toBe(400);
+	});
+
+	test('exchanges a Google authorization code and uses the signed state role', async () => {
+		const response = await postJson('/api/auth/google', {
+			googleCode: 'auth-code-1',
+			oauthState: 'valid-oauth-state'
+		});
+
+		expect(response.status).toBe(200);
+		expect(state.exchangeCalls).toEqual([
+			{ code: 'auth-code-1', redirectUri: 'https://app.test/auth/callback' }
+		]);
+		expect(state.verifyCalls).toHaveLength(1);
+		expect(state.verifyCalls[0].idToken).toBe('code-id-token');
+		expect((response.body.user as User).userType).toBe('customer');
+		expect(response.body.isNewUser).toBe(true);
+	});
+
+	test('rejects an invalid OAuth state before exchanging the code', async () => {
+		const response = await postJson('/api/auth/google', {
+			googleCode: 'auth-code-1',
+			oauthState: 'wrong-state'
+		});
+
+		expect(response.status).toBe(401);
+		expect(response.body.message).toBe(
+			'Google sign-in state is invalid or expired. Please try again.'
+		);
+		expect(state.exchangeCalls).toHaveLength(0);
+	});
+
+	test('returns 401 when the Google code exchange fails', async () => {
+		state.exchangeError = new Error('invalid_grant');
+
+		const response = await postJson('/api/auth/google', {
+			googleCode: 'auth-code-1',
+			oauthState: 'valid-oauth-state'
+		});
+
+		expect(response.status).toBe(401);
+		expect(response.body.message).toBe('Google sign-in could not be completed. Please try again.');
+		expect(state.users).toHaveLength(0);
 	});
 
 	test('returns a clear 500 when no Google audience is configured', async () => {

@@ -823,7 +823,7 @@
 							{/if}
 						</div>
 
-						<Button variant="link" size="xs" class="body-sm">
+						<Button variant="link" size="xs" class="body-sm text-ink">
 							{#snippet asChild(props)}
 								<a
 									{...props()}
@@ -1127,7 +1127,7 @@
 									<span class="eyebrow-mono">{activeContracts.length}</span>
 								{/if}
 							</div>
-							<Button variant="link" size="xs" class="body-sm">
+							<Button variant="link" size="xs" class="body-sm text-ink">
 								{#snippet asChild(props)}
 									<a {...props()} href={resolve('/contracts')}>View all</a>
 								{/snippet}
@@ -1190,7 +1190,7 @@
 									<span class="eyebrow-mono">{recentChats.length}</span>
 								{/if}
 							</div>
-							<Button variant="link" size="xs" class="body-sm">
+							<Button variant="link" size="xs" class="body-sm text-ink">
 								{#snippet asChild(props)}
 									<a {...props()} href={resolve('/chat')}>View all</a>
 								{/snippet}

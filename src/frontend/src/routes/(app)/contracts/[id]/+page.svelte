@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -247,11 +247,11 @@
 	let signNotice = $state('');
 	let isSigning = $state(false);
 
-	// The (app) layout only renders children once the session is restored, so
-	// afterNavigate is safe for the first load. Changing tabs navigates too, but
-	// the id/user key stays the same and the contract is not refetched.
+	// The (app) layout only mounts children once the session is restored, so an
+	// effect covers direct loads. Changing tabs does not refetch because the
+	// id/user key stays the same.
 	let loadedKey = '';
-	afterNavigate(() => {
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 		const contractId = page.params.id ?? '';

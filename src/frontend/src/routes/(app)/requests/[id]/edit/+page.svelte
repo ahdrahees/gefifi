@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -564,10 +564,9 @@
 		void loadRequest(requestId);
 	}
 
-	// The (app) shell mounts children once the session is restored, but this
-	// page also guards direct rendering, so wait for auth before fetching.
-	// afterNavigate also runs on first mount and covers id/user changes.
-	afterNavigate(() => {
+	// The (app) shell mounts children once the session is restored. An effect
+	// covers direct loads, refreshes, and id/user changes.
+	$effect(() => {
 		const id = requestId;
 		const user = authState.user;
 		const authLoading = authState.isLoading;
@@ -754,7 +753,7 @@
 </script>
 
 <svelte:head>
-	<title>Edit request | GEFIFI</title>
+	<title>Edit request · Gefifi</title>
 </svelte:head>
 
 {#snippet datePanel()}

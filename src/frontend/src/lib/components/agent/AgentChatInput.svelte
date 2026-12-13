@@ -40,6 +40,7 @@
 	let textarea: HTMLTextAreaElement | undefined = $state();
 	let fileInput: HTMLInputElement | undefined = $state();
 	let selectedFiles: File[] = $state([]);
+	let fileError = $state('');
 	let isValidatingFiles = $state(false);
 	const previewUrls = new WeakMap<File, string>();
 
@@ -707,23 +708,25 @@
 	async function handleFilesSelected(e: Event) {
 		const target = e.target as HTMLInputElement;
 		isValidatingFiles = true;
+		fileError = '';
 		try {
 			if (target.files) {
 				const newFiles = Array.from(target.files);
 				const validFiles = newFiles.filter(validateFile);
 
 				if (validFiles.length < newFiles.length) {
-					alert('Some files were rejected. Allowed types: ' + ALLOWED_EXTENSIONS.join(', '));
+					fileError = `Some files were rejected. Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}.`;
 				}
 
 				const imageChecks = await Promise.all(validFiles.map(hasUsableImageSize));
 				const usableFiles = validFiles.filter((_, index) => imageChecks[index]);
 				if (usableFiles.length < validFiles.length) {
-					alert('One or more images are too small to process. Please upload a normal photo.');
+					fileError =
+						'One or more images are too small to process. Please upload a normal photo.';
 				}
 
 				if (selectedFiles.length + usableFiles.length > MAX_FILES) {
-					alert(`Max ${MAX_FILES} files allowed.`);
+					fileError = `Max ${MAX_FILES} files allowed.`;
 					return;
 				}
 
@@ -944,6 +947,10 @@
 					</div>
 				{/each}
 			</div>
+		{/if}
+
+		{#if fileError}
+			<p class="caption px-2 pb-1 text-red-400" role="alert">{fileError}</p>
 		{/if}
 
 		<!-- Input Area -->

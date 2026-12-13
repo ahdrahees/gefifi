@@ -4,12 +4,28 @@ import { agentApprovalsDB } from '../data';
 import { MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { sendSystemMessage } from './shared/system-messages';
+import { isSelectedProvider } from './shared/provider-selection';
 import crypto from 'crypto';
 
 // Initialize databases
 const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialRequests');
 
 const router = Router();
+
+
+/**
+ * Quantities are free-form strings with units ("5 bags", "500 ft"). Validate
+ * the leading positive number without discarding the unit.
+ */
+function hasPositiveQuantity(value: unknown): boolean {
+	if (typeof value !== 'string' && typeof value !== 'number') return false;
+	const text = String(value).trim().replace(',', '.');
+	if (!text) return false;
+	const match = text.match(/^(\d*\.?\d+)/);
+	if (!match) return false;
+	const amount = Number(match[1]);
+	return Number.isFinite(amount) && amount > 0;
+}
 
 /** Statuses a supplier may discover and express interest in without an invite. */
 export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'];
@@ -20,6 +36,20 @@ export const MATERIAL_DISCOVERY_STATUSES: readonly string[] = ['open', 'quoting'
  * quoting statuses; experts get read-only access to open material requests;
  * customers only see their own.
  */
+
+/** Suppliers who have not expressed interest only see a coarse location. */
+export function redactMaterialRequestLocation(
+	request: MaterialRequest,
+	user: JwtPayload
+): MaterialRequest {
+	const canSeeExact =
+		request.customerId === user.id ||
+		Boolean(request.interestedSuppliers?.includes(user.id)) ||
+		Boolean(request.invitedSuppliers?.includes(user.id));
+	if (canSeeExact) return request;
+	return { ...request, deliveryLocation: 'Location shared after interest' };
+}
+
 export function canViewMaterialRequest(
 	request: MaterialRequest,
 	user: Pick<JwtPayload, 'id' | 'userType'>
@@ -101,7 +131,9 @@ router.get(
 				(a: MaterialRequest, b: MaterialRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(sortedMaterialRequests);
+			res.status(200).json(
+				sortedMaterialRequests.map((request) => redactMaterialRequestLocation(request, user))
+			);
 		} catch (error: unknown) {
 			console.error('Error fetching material requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -146,13 +178,20 @@ router.post(
 					message: 'Title, description, delivery location, and at least one item are required.'
 				});
 			}
+			if (typeof title !== 'string' || title.trim().length > 140) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
+			}
 
 			// Basic validation for items array
 			for (const item of items) {
-				if (!item.itemName || !item.quantity) {
-					return res
-						.status(400)
-						.json({ message: 'Each item must have an itemName and a quantity.' });
+				if (
+					typeof item?.itemName !== 'string' ||
+					!item.itemName.trim() ||
+					!hasPositiveQuantity(item?.quantity)
+				) {
+					return res.status(400).json({
+						message: 'Each item must have an itemName and a quantity greater than zero.'
+					});
 				}
 			}
 
@@ -259,7 +298,7 @@ router.get(
 					.json({ message: 'Forbidden. You do not have access to this material request.' });
 			}
 
-			res.status(200).json(materialRequest);
+			res.status(200).json(redactMaterialRequestLocation(materialRequest, user));
 		} catch (error: unknown) {
 			console.error(`Error fetching material request ${req.params.id}:`, error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -308,6 +347,30 @@ router.put(
 				todayStart.setHours(0, 0, 0, 0);
 				if (new Date(updateData.expirationDate).getTime() < todayStart.getTime()) {
 					return res.status(400).json({ message: 'Expiration date cannot be in the past.' });
+				}
+			}
+
+			if (
+				updateData.title !== undefined &&
+				(typeof updateData.title !== 'string' || updateData.title.trim().length > 140)
+			) {
+				return res.status(400).json({ message: 'Title must be 140 characters or fewer.' });
+			}
+
+			if (updateData.items !== undefined) {
+				if (!Array.isArray(updateData.items) || updateData.items.length === 0) {
+					return res.status(400).json({ message: 'At least one item is required.' });
+				}
+				for (const item of updateData.items) {
+					if (
+						typeof item?.itemName !== 'string' ||
+						!item.itemName.trim() ||
+						!hasPositiveQuantity(item?.quantity)
+					) {
+						return res.status(400).json({
+							message: 'Each item must have an itemName and a quantity greater than zero.'
+						});
+					}
 				}
 			}
 
@@ -372,6 +435,10 @@ router.put(
 			if (!status) {
 				return res.status(400).json({ message: 'Status is required.' });
 			}
+			const validStatuses = ['open', 'quoting', 'ordered', 'contracted', 'completed', 'cancelled'];
+			if (typeof status !== 'string' || !validStatuses.includes(status)) {
+				return res.status(400).json({ message: 'Invalid status value.' });
+			}
 
 			const materialRequest = await materialRequestsDB.findById(materialRequestId);
 			if (!materialRequest) {
@@ -390,15 +457,33 @@ router.put(
 					.json({ message: 'You do not have permission to update this material request.' });
 			}
 
-			// Validate status transitions based on user role
-			const validStatuses = ['open', 'quoting', 'ordered', 'contracted', 'completed', 'cancelled'];
-			if (!validStatuses.includes(status)) {
-				return res.status(400).json({ message: 'Invalid status value.' });
+			if (!isCustomer) {
+				const supplierStatuses = ['contracted', 'completed', 'cancelled'];
+				if (!supplierStatuses.includes(status)) {
+					return res
+						.status(403)
+						.json({ message: 'Suppliers can only accept, complete, or cancel a contracted order.' });
+				}
+				if (!(await isSelectedProvider(materialRequestId, 'material', user.id))) {
+					return res
+						.status(403)
+						.json({ message: 'Only the selected supplier can update this request.' });
+				}
+				const supplierTransitions: Record<string, string[]> = {
+					contracted: ['ordered'],
+					completed: ['contracted'],
+					cancelled: ['contracted']
+				};
+				if (!supplierTransitions[status]?.includes(materialRequest.status)) {
+					return res.status(400).json({
+						message: `This action is not available while the request is '${materialRequest.status}'.`
+					});
+				}
 			}
 
 			const now = new Date().toISOString();
 			const updatedMaterialRequest = await materialRequestsDB.update(materialRequestId, {
-				status,
+				status: status as MaterialRequest['status'],
 				updatedAt: now
 			});
 

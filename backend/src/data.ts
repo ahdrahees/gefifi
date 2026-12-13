@@ -84,6 +84,16 @@ export class FirestoreCollection<T extends Identifiable> {
 		return getFirestoreClient().collection(this.collectionName);
 	}
 
+	/** Exposed for multi-document transactions in route handlers. */
+	public getDocumentRef(id: string) {
+		return this.collection.doc(id);
+	}
+
+	/** Exposed for multi-document transactions in route handlers. */
+	public getCollectionRef() {
+		return this.collection;
+	}
+
 	/**
 	 * Creates a new document in a subcollection.
 	 * @param parentDocId The ID of the parent document
@@ -119,6 +129,19 @@ export class FirestoreCollection<T extends Identifiable> {
 			return [];
 		}
 		return snapshot.docs.map((doc) => doc.data() as S);
+	}
+
+	/** Checks whether a subcollection has at least one message without loading it all. */
+	public async hasAnyInSubcollection(
+		parentDocId: string,
+		subcollectionName: string
+	): Promise<boolean> {
+		const snapshot = await this.collection
+			.doc(parentDocId)
+			.collection(subcollectionName)
+			.limit(1)
+			.get();
+		return !snapshot.empty;
 	}
 
 	/**

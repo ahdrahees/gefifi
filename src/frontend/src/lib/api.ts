@@ -136,6 +136,9 @@ interface GoogleAuthResponse extends AuthResponse {
 interface GoogleLoginPayload {
 	mockGoogleUser?: any;
 	googleTokenId?: string;
+	googleCode?: string;
+	redirectUri?: string;
+	oauthState?: string;
 	userTypeForNewUser?: string;
 	profileForNewGoogleUser?: any;
 }

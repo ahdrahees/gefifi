@@ -60,6 +60,16 @@ sw.addEventListener('fetch', (/** @type {FetchEvent} */ event) => {
 		return;
 	}
 
+	// The Cache API only accepts http(s) requests. Browser extensions,
+	// devtools, and other injected requests can reach this handler with a
+	// chrome-extension:// URL; ignore them instead of throwing on cache.put.
+	try {
+		const url = new URL(event.request.url);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+	} catch {
+		return;
+	}
+
 	// Skip external services and development endpoints
 	if (
 		event.request.url.includes('firebaseapp.com') ||

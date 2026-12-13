@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onDestroy } from 'svelte';
@@ -205,10 +205,10 @@
 	});
 
 	let loadedUserId = '';
-	// The (app) layout renders children only after the session is restored, so
-	// afterNavigate covers the first load. Filter changes also navigate, so the
-	// loaded-user guard keeps them from refetching.
-	afterNavigate(() => {
+	// The (app) layout mounts this page after the session is restored, so an
+	// effect (not afterNavigate) is what covers direct loads, refreshes, and
+	// deep links. Filter changes do not affect the loaded-user guard.
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 

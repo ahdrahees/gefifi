@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
@@ -54,6 +54,7 @@
 	import { formatDate, formatMoney, formatRelativeTime, formatStatus } from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
 	import type { MaterialRequest, WorkRequest } from '$lib/types';
+	import { coarseLocation } from '$lib/utils/location';
 
 	type RequestType = 'work' | 'material';
 
@@ -152,16 +153,22 @@
 					request.requestType === 'work'
 						? Boolean(request.interestedExperts?.includes(user.id))
 						: Boolean(request.interestedSuppliers?.includes(user.id));
+				const hasRelationship =
+					request.requestType === 'work'
+						? alreadyInterested || Boolean(request.invitedExperts?.includes(user.id))
+						: alreadyInterested || Boolean(request.invitedSuppliers?.includes(user.id));
+
+				const rawLocation =
+					request.requestType === 'work' ? request.location : request.deliveryLocation;
 
 				return {
 					key,
 					id: request.id,
 					type: request.requestType,
 					title: request.title || 'Untitled request',
-					location:
-						request.requestType === 'work'
-							? request.location || '—'
-							: request.deliveryLocation || '—',
+					location: hasRelationship
+						? rawLocation
+						: coarseLocation(rawLocation) || 'Location shared after interest',
 					value:
 						request.requestType === 'work'
 							? formatMoney(request.expectedCost)
@@ -185,10 +192,10 @@
 
 	let loadedSessionKey = '';
 
-	// The (app) layout renders children only after the session is restored, so
-	// afterNavigate covers the first load. URL sync also navigates, and the
-	// loaded-session guard keeps those from refetching.
-	afterNavigate(() => {
+	// The (app) layout mounts this page after the session is restored, so an
+	// effect covers direct loads and refreshes. URL sync does not refetch
+	// because the loaded-session guard stays set.
+	$effect(() => {
 		const user = authState.user;
 		const token = authState.token;
 
@@ -324,6 +331,23 @@
 		}
 	}
 
+	async function refreshOpportunity(row: OpportunityRow): Promise<void> {
+		try {
+			if (row.type === 'work') {
+				const updated = (await apiClient.getWorkRequestById(row.id)) as WorkRequest;
+				workRequests = workRequests.map((request) => (request.id === row.id ? updated : request));
+			} else {
+				const updated = (await apiClient.getMaterialRequestById(row.id)) as MaterialRequest;
+				materialRequests = materialRequests.map((request) =>
+					request.id === row.id ? updated : request
+				);
+			}
+		} catch (error: unknown) {
+			// The interest itself succeeded; keep the row and try again on reload.
+			console.warn('Could not refresh the opportunity after interest:', error);
+		}
+	}
+
 	async function expressInterest(row: OpportunityRow): Promise<void> {
 		if (!currentUser || !canExpressInterest || row.interested || interestPendingKey) return;
 
@@ -340,6 +364,7 @@
 			});
 
 			interestedKeys = { ...interestedKeys, [row.key]: true };
+			void refreshOpportunity(row);
 
 			const chatId = response?.chatId;
 			toast.success('Interest sent', {

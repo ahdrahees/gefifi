@@ -113,6 +113,23 @@
 		]
 	});
 
+	function blockLettersInDate(event: KeyboardEvent) {
+		// The date picker falls back to the focused day when its text cannot be
+		// parsed, which silently turned invalid input into today's date.
+		if (
+			event.key.length === 1 &&
+			/[a-z]/i.test(event.key) &&
+			!event.metaKey &&
+			!event.ctrlKey
+		) {
+			event.preventDefault();
+		}
+	}
+
+	function blockLettersInPaste(event: ClipboardEvent) {
+		if (/[a-z]/i.test(event.clipboardData?.getData('text') ?? '')) event.preventDefault();
+	}
+
 	function dateValues(value: string | null | undefined): DateValue[] {
 		if (!value) return [];
 		const dateOnly = value.trim().slice(0, 10);
@@ -163,6 +180,16 @@
 	let cancellationPolicy = $state(starting.cancellationPolicy ?? '');
 	let termsAndConditions = $state(starting.termsAndConditions ?? '');
 
+	const todayDate = parseDate(todayString());
+	const originalContractDate = dateValues(starting.contractDate ?? todayString())[0] ?? todayDate;
+	const originalStartDate = dateValues(starting.startDate)[0] ?? todayDate;
+	// Keep historical dates visible in edit mode. New selections must still be
+	// validated in validateAll().
+	const contractDateMin =
+		dateString([originalContractDate]) < todayString() ? originalContractDate : todayDate;
+	const startDateMin =
+		dateString([originalStartDate]) < todayString() ? originalStartDate : todayDate;
+
 	let newFiles = $state<File[]>([]);
 	let removedAttachmentNames = $state<string[]>([]);
 	let fileRejectError = $state('');
@@ -200,7 +227,15 @@
 		if (!agreementSummary.trim()) {
 			errors.agreementSummary = 'Summarize the agreed terms so both parties read the same thing.';
 		}
-		if (!dateString(contractDate)) errors.contractDate = 'Choose the contract date.';
+		const contractDateValue = dateString(contractDate);
+		if (!contractDateValue) {
+			errors.contractDate = 'Choose the contract date.';
+		} else if (
+			contractDateValue < todayString() &&
+			contractDateValue !== dateString([originalContractDate])
+		) {
+			errors.contractDate = 'Choose today or a later date.';
+		}
 
 		const total = parseAmount(totalAmountText);
 		if (total === null) {
@@ -223,6 +258,8 @@
 		const completion = dateString(expectedCompletionDate);
 		if (!start) {
 			errors.startDate = 'Choose the start date.';
+		} else if (start < todayString() && start !== dateString([originalStartDate])) {
+			errors.startDate = 'Choose today or a later date.';
 		}
 		if (!completion) {
 			errors.expectedCompletionDate = 'Choose the expected completion date.';
@@ -476,6 +513,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={contractDate}
+				min={contractDateMin}
 				name="contract-date"
 				disabled={submitting}
 			>
@@ -484,6 +522,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear contract date"
 					triggerLabel="Open calendar"
@@ -568,6 +607,7 @@
 				class="w-full"
 				positioning={{ placement: 'bottom-start', gutter: 6 }}
 				bind:value={startDate}
+				min={startDateMin}
 				name="contract-start-date"
 				disabled={submitting}
 			>
@@ -576,6 +616,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear start date"
 					triggerLabel="Open calendar"
@@ -600,6 +641,7 @@
 					<FieldRequiredIndicator />
 				</DatePickerLabel>
 				<DatePickerField
+							inputProps={{ onkeydown: blockLettersInDate, onpaste: blockLettersInPaste }}
 					placeholder="Choose a date"
 					clearLabel="Clear completion date"
 					triggerLabel="Open calendar"

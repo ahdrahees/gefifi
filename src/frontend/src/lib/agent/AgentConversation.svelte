@@ -16,6 +16,7 @@
 	import AgentComposer from '$lib/agent/AgentComposer.svelte';
 	import AgentSessionList from '$lib/agent/AgentSessionList.svelte';
 	import AgentThread from '$lib/agent/AgentThread.svelte';
+	import { ApiError } from '$lib/api';
 	import { agentUi, closeAgent } from '$lib/agent/agentUi.svelte';
 	import type { AgentContext } from '$lib/agent/types';
 	import { fetchSession, newInlineChat, sendChat } from '$lib/services/agentChat';
@@ -88,8 +89,11 @@
 
 	let loadingId = $state<string | null>(null);
 	let lastFetchedId: string | null = null;
+	let loadToken = 0;
 	let sending = $state(false);
 	let error = $state<{ sessionId: string | null; message: string } | null>(null);
+	let loadError = $state<{ sessionId: string; message: string } | null>(null);
+	let loadErrorRetryable = $state(false);
 	let scrollEl = $state<HTMLDivElement | undefined>(undefined);
 
 	const isLoading = $derived(loadingId !== null && loadingId === activeSessionId);
@@ -99,27 +103,66 @@
 	const visibleError = $derived(
 		error && error.sessionId === activeSessionId ? error.message : null
 	);
+	const visibleLoadError = $derived(
+		loadError && loadError.sessionId === activeSessionId ? loadError.message : null
+	);
+
+
+	function describeLoadError(cause: unknown): { message: string; retryable: boolean } {
+		if (cause instanceof ApiError && cause.status === 404) {
+			return {
+				message:
+					'This session no longer exists. It may have been deleted. Start a new chat or open your history.',
+				retryable: false
+			};
+		}
+		return {
+			message: 'This conversation could not be loaded. Check your connection and try again.',
+			retryable: true
+		};
+	}
 
 	// Load the transcript once per session; never duplicate an in-flight request.
 	$effect(() => {
 		const id = activeSessionId;
 		const userId = authState.user?.id;
 
-		if (!id || !userId || !isValidSessionId(id)) return;
-		if (lastFetchedId === id || sessionEventsState[id]) return;
+		if (!id || !userId) return;
+		if (!isValidSessionId(id)) {
+			loadErrorRetryable = false;
+			loadError = {
+				sessionId: id,
+				message:
+					'This session link is not valid. Start a new chat or open your history to pick a conversation.'
+			};
+			return;
+		}
+		if (sessionEventsState[id]) {
+			// A send may have reconciled the transcript after an earlier GET
+			// failed. The transcript now exists, so clear the blocking error.
+			if (loadError?.sessionId === id) loadError = null;
+			loadErrorRetryable = false;
+			return;
+		}
+		if (lastFetchedId === id) return;
 
 		let cancelled = false;
+		const token = ++loadToken;
 		lastFetchedId = id;
 		loadingId = id;
+		loadError = null;
 
 		void fetchSession(userId, id)
 			.catch((cause) => {
-				if (cancelled) return;
+				if (cancelled || token !== loadToken) return;
 				lastFetchedId = null;
+				const described = describeLoadError(cause);
+				loadErrorRetryable = described.retryable;
+				loadError = { sessionId: id, message: described.message };
 				console.error('[AgentConversation] Failed to fetch session:', cause);
 			})
 			.finally(() => {
-				if (loadingId === id) loadingId = null;
+				if (token === loadToken && loadingId === id) loadingId = null;
 			});
 
 		return () => {
@@ -160,7 +203,35 @@
 
 	function openHistory() {
 		closeAgent();
+		inlineAgentState.sessionId = null;
 		void goto(resolve('/agent'));
+	}
+
+	async function retrySessionLoad() {
+		const id = activeSessionId;
+		const userId = authState.user?.id;
+		if (!id || !userId || !isValidSessionId(id)) return;
+		loadError = null;
+		loadErrorRetryable = false;
+		const token = ++loadToken;
+		lastFetchedId = id;
+		loadingId = id;
+		try {
+			await fetchSession(userId, id);
+		} catch (cause) {
+			if (token !== loadToken) return;
+			// This failed attempt must stay retryable even if the user moved to
+			// another session. Only the visible error is scoped to the session
+			// currently on screen.
+			if (lastFetchedId === id) lastFetchedId = null;
+			const described = describeLoadError(cause);
+			if (id === activeSessionId) {
+				loadErrorRetryable = described.retryable;
+				loadError = { sessionId: id, message: described.message };
+			}
+		} finally {
+			if (token === loadToken && loadingId === id) loadingId = null;
+		}
 	}
 
 	function openSession(id: string) {
@@ -251,6 +322,28 @@
 		{/if}
 	</div>
 
+	{#if visibleLoadError}
+		<div class="border-hairline border-t px-3 py-2">
+			<Alert status="error">
+				<AlertIndicator><WarningCircleIcon aria-hidden="true" /></AlertIndicator>
+				<AlertContent>
+					<AlertTitle>Session unavailable</AlertTitle>
+					<AlertDescription>{visibleLoadError}</AlertDescription>
+				</AlertContent>
+				<AlertActions class="mt-0 shrink-0">
+					{#if loadErrorRetryable}
+						<Button variant="outline" size="sm" class="btn-secondary" onclick={retrySessionLoad}>
+							Retry
+						</Button>
+					{/if}
+					<Button variant="outline" size="sm" class="btn-secondary" onclick={openHistory}>
+						Back to Ask Gefifi
+					</Button>
+				</AlertActions>
+			</Alert>
+		</div>
+	{/if}
+
 	{#if visibleError}
 		<div class="border-hairline border-t px-3 py-2">
 			<Alert status="error">
@@ -275,7 +368,7 @@
 
 	<div class="border-hairline border-t px-3 py-3">
 		<AgentComposer
-			disabled={isBusy}
+			disabled={isBusy || Boolean(visibleLoadError)}
 			placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
 			{context}
 			dictationScope={activeSessionId ?? 'new-inline-chat'}
