@@ -1,0 +1,4 @@
+interface:
+  display_name: 'pr-review'
+  short_description: 'Ship, review, and merge Gefifi PRs'
+  default_prompt: 'Use $pr-review to ship, review, and merge a finished Gefifi slice.'

@@ -17,15 +17,31 @@ Do not load `docs/plan/made-by-opencode/` by default. Those 10 V3 files are park
 - Small slices, tests with the change, demo after each slice.
 - V3 hard rules (`docs/plan/made-by-opencode/AGENTS.md`) do not apply here — that file is a template for the future `gefifi-v3` repo.
 
-## Ship loop
+## Change hygiene
 
-For a finished slice, run this straight through without asking at each step:
+- Never run a repo-wide formatter (`bun run format`, `prettier --write .`) while preparing a PR; format only the files you changed.
+- Before committing, run `git status`; stage explicit paths; check `git diff --cached --stat`. Leave unrelated changes and other sessions' work untouched.
 
-1. Rebase on `main`, commit, push a feature branch, open a PR with `gh`.
-2. Wait for the Greptile review, then read every comment it left.
-3. Fix real findings in a new commit; reply to false positives with one line each.
-4. Push and wait for the re-review. Repeat until Greptile reports it is safe to merge.
-5. Stop: report the PR link and Greptile's verdict. Never merge without being asked.
+## Validation
+
+- Backend: `cd backend && bun x tsc --noEmit && bun test`
+- Frontend: `bun run check && bun run test && bun run build`
+- Add regression tests with each fix. A green Cloudflare upload is not a deploy check.
+
+## Ship and merge
+
+For a finished slice that the user explicitly asks you to ship, this is standing authorization to commit, push, and open the PR. Otherwise leave changes unstaged.
+
+1. Rebase on `main`, commit, push, open the PR with `gh`.
+2. Greptile and CodeRabbit are advisory; validate every finding against current code before editing.
+3. Push fixes until no blocking findings remain, then run validation and the merge gate.
+4. Never merge without an explicit request.
+
+Use the `pr-review` skill for reviewer fallback, OCR scoring, and merge mechanics.
+
+## Merge readiness
+
+Merge only when tests/type-check/build pass, deployment checks are green, no blocking review findings remain, the latest unreviewed delta scores 4/5+ on the local gate with no high/critical blockers (or the user accepts an exception), and the user explicitly asks.
 
 ## Deploy checks
 
