@@ -142,22 +142,48 @@ async function listSeededUsers(config: {
 		.sort((a, b) => order[a.userType] - order[b.userType] || a.name.localeCompare(b.name));
 }
 
+const TAILSCALE_IPV4 = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
+
+function isLoopback(address: string): boolean {
+	return address === '127.0.0.1' || address === '::1' || address === '';
+}
+
 function isAllowedDevLoginClient(req: {
 	socket: { remoteAddress?: string };
 	headers?: Record<string, string | string[] | undefined>;
 }): boolean {
-	// A local reverse proxy or tunnel would make every remote request look
-	// like loopback. Refuse forwarded traffic; the endpoint is explicitly for
-	// direct local/Tailscale access only.
-	if (req.headers?.['x-forwarded-for'] || req.headers?.['forwarded'] || req.headers?.['x-real-ip']) {
-		return false;
-	}
 	const address = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
-	if (address === '127.0.0.1' || address === '::1') {
-		return true;
+
+	// Direct access (local browser on this host, or the Tailscale IP itself).
+	if (isLoopback(address) && !hasForwardedHeaders(req.headers)) return true;
+	if (TAILSCALE_IPV4.test(address)) return true;
+
+	// `tailscale serve` terminates on loopback and adds X-Forwarded-For with
+	// the tailnet client address. Allow that only when the immediate peer is
+	// loopback AND the forwarded client is in the Tailscale CGNAT range, so a
+	// public proxy or a direct internet client cannot pose as tailnet traffic.
+	if (isLoopback(address)) {
+		const forwarded = firstForwardedAddress(req.headers);
+		if (forwarded && TAILSCALE_IPV4.test(forwarded)) return true;
 	}
-	// Tailscale CGNAT range, used by the remote local-QA host.
-	return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address);
+
+	return false;
+}
+
+function hasForwardedHeaders(
+	headers?: Record<string, string | string[] | undefined>
+): boolean {
+	return Boolean(headers?.['x-forwarded-for'] || headers?.['forwarded'] || headers?.['x-real-ip']);
+}
+
+function firstForwardedAddress(
+	headers?: Record<string, string | string[] | undefined>
+): string {
+	const raw = headers?.['x-forwarded-for'] ?? headers?.['x-real-ip'];
+	const value = Array.isArray(raw) ? raw[0] : raw;
+	if (typeof value !== 'string') return '';
+	const first = value.split(',')[0]?.trim() ?? '';
+	return first.replace(/^::ffff:/, '').replace(/^\[|\]$/g, '');
 }
 
 function devTestLoginPlugin(): Plugin {

@@ -28,6 +28,29 @@ same-origin and the Vite → backend/agent leg is server-to-server.
   Firestore emulator.
 - `bun`, the backend dependencies, and the Python ADK venv in `agents/.venv`.
 
+## Quick start (all services)
+
+```bash
+bash scripts/run-local-dev.sh            # emulator + backend + agent + frontend
+bash scripts/run-local-dev.sh --seed     # same, then reset+seed mock data
+bash scripts/run-local-dev.sh --status
+bash scripts/run-local-dev.sh --stop     # stops only services it started
+```
+
+Logs and PID files live in `.tmp/local-dev/`. The script skips anything already
+running, so it is safe to re-run. It starts Vite with `DEV_TEST_LOGIN=1` and
+uses `QA_PUBLIC_URL` (default `https://remotestar.tail210796.ts.net:8444`) for
+the public/tunnel URLs. It always starts the emulator with
+`--export-on-exit=.tmp/firebase-export`, so mock data survives restarts
+(`--stop` lets the emulator shut down cleanly and export).
+
+Requirements: `bun`, Python ADK venv (`agents/.venv`), and a JRE/JDK for the
+Firestore emulator (`java` on PATH). If Java is missing the script stops with
+an install hint instead of starting a half-working stack. Set
+`SKIP_EMULATOR=1` to start only the backend, agent, and frontend.
+
+The manual steps below are the same sequence the script runs.
+
 ## 1. Start Firestore emulator
 
 ```bash
@@ -160,11 +183,13 @@ How it stays out of production:
   middleware in `vite.local.config.ts` (endpoints `/__dev-test/users`,
   `/__dev-test/login`). That config is only used by `vite dev`; `vite build`
   and the Express backend never load it, so no production server route exists.
-- The endpoint is opt-in: start Vite with `DEV_TEST_LOGIN=1`. It rejects
-  requests carrying `x-forwarded-for`, `forwarded`, or `x-real-ip`, but a
-  proxy that terminates on loopback without those headers can still pass.
-  Keep the dev server on a private network or Tailscale and never expose port
-  5173 publicly.
+- The endpoint is opt-in: start Vite with `DEV_TEST_LOGIN=1`. Direct loopback
+  clients are allowed, and so are clients in the Tailscale CGNAT range
+  (`100.64.0.0/10`). A forwarded request is accepted only when the immediate
+  peer is loopback **and** the first `X-Forwarded-For` hop is a Tailscale
+  address (the `tailscale serve` case); public proxies and non-tailnet peers
+  are refused. Keep the dev server on a private network or Tailscale and never
+  expose port 5173 publicly.
 - Minting reads `JWT_SECRET` from `backend/.env` and the users from the local
   Firestore emulator; it refuses anything that is not a seeded user (`local-*`
   id + `@example.test` email).

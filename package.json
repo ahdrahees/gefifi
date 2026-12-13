@@ -5,6 +5,9 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
+		"dev:local": "bash scripts/run-local-dev.sh",
+		"dev:local:stop": "bash scripts/run-local-dev.sh --stop",
+		"dev:local:status": "bash scripts/run-local-dev.sh --status",
 		"build": "vite build && node scripts/check-no-source-maps.mjs && node scripts/check-no-dev-login.mjs",
 		"check:source-maps": "node scripts/check-no-source-maps.mjs",
 		"check:dev-login": "node scripts/check-no-dev-login.mjs",
