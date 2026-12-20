@@ -12,6 +12,21 @@ import type { JsonObject } from './types/json';
 
 type AgentName = 'build_assist_agent' | 'expert_assist_agent' | 'supplier_assist_agent';
 
+function withStateDelta(
+	body: Record<string, any> | undefined,
+	extraStateDelta: Record<string, unknown> | undefined,
+	authToken: string | undefined
+): Record<string, any> | undefined {
+	if (!body) return body;
+	const existing = (body.state_delta as Record<string, unknown> | undefined) ?? {};
+	const stateDelta = {
+		...existing,
+		...extraStateDelta,
+		...(authToken ? { 'temp:auth_token': authToken } : {})
+	};
+	return Object.keys(stateDelta).length > 0 ? { ...body, state_delta: stateDelta } : body;
+}
+
 async function request<T>(
 	endpoint: string,
 	method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
@@ -45,12 +60,7 @@ async function request<T>(
 		// body is the session state itself, so adding state_delta would persist
 		// the token under that key.
 		if (method !== 'GET' && includeStateDeltaAuth) {
-			body = {
-				...body,
-				state_delta: {
-					'temp:auth_token': token
-				}
-			};
+			body = withStateDelta(body, undefined, token);
 		}
 	}
 
@@ -95,7 +105,8 @@ async function* streamRequest<T>(
 	endpoint: string,
 	method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
 	body?: Record<string, any>,
-	requiresAuth: boolean = true
+	requiresAuth: boolean = true,
+	extraStateDelta?: Record<string, unknown>
 ): AsyncGenerator<T> {
 	const headers: HeadersInit = {
 		Accept: 'text/event-stream'
@@ -105,13 +116,16 @@ async function* streamRequest<T>(
 		headers['Content-Type'] = 'application/json';
 	}
 
+	let authToken: string | undefined;
 	if (requiresAuth) {
 		const { token } = getAuthState();
 		if (!token) throw new ApiError('Authentication token is missing. Please log in.', 401);
 		headers['Authorization'] = `Bearer ${token}`;
-		if (method !== 'GET') {
-			body = { ...body, state_delta: { 'temp:auth_token': token } };
-		}
+		authToken = token;
+	}
+
+	if (body && method !== 'GET') {
+		body = withStateDelta(body, extraStateDelta, authToken);
 	}
 
 	const config: RequestInit = {
@@ -195,8 +209,11 @@ const agentApiClient = {
 	run: (args: RunAgentRequest): Promise<AgentEvent[]> => {
 		return request<AgentEvent[]>(`/run`, 'POST', args);
 	},
-	runSSE: (args: RunAgentRequest): AsyncGenerator<AgentEvent> => {
-		return streamRequest<AgentEvent>(`/run_sse`, 'POST', args);
+	runSSE: (
+		args: RunAgentRequest,
+		stateDelta?: Record<string, unknown>
+	): AsyncGenerator<AgentEvent> => {
+		return streamRequest<AgentEvent>(`/run_sse`, 'POST', args, true, stateDelta);
 	},
 	listArtifacts: (agentName: AgentName, userId: string, sessionId: string): Promise<string[]> => {
 		return request<string[]>(

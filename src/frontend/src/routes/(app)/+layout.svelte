@@ -8,7 +8,7 @@
 	import AppCommandPalette from '$lib/shell/AppCommandPalette.svelte';
 	import AgentDrawer from '$lib/agent/AgentDrawer.svelte';
 	import { setAgentContext } from '$lib/agent/agentUi.svelte';
-	import type { AgentContext } from '$lib/agent/types';
+	import type { AgentContext, AgentRequestType } from '$lib/agent/types';
 	import type { AppRole } from '$lib/shell/navigation';
 	import type { Breadcrumb } from '$lib/shell/types';
 
@@ -22,6 +22,18 @@
 	const role = $derived(toRole(authState.user?.userType));
 	const path = $derived(page.url.pathname);
 	const immersive = $derived(path.startsWith('/chat/') && path !== '/chat');
+
+	const requestType = $derived.by((): AgentRequestType | undefined => {
+		if (
+			!path.startsWith('/requests') &&
+			!path.startsWith('/my-requests') &&
+			!path.startsWith('/work-requests') &&
+			!path.startsWith('/material-requests')
+		)
+			return undefined;
+		const value = page.url.searchParams.get('type');
+		return value === 'work' || value === 'material' ? value : undefined;
+	});
 
 	const meta = $derived.by((): { title: string; breadcrumbs: Breadcrumb[] } => {
 		const current = path;
@@ -81,10 +93,12 @@
 	});
 
 	/** Give the agent the record the user is looking at. */
-	function contextForPath(pathname: string): AgentContext {
+	function contextForPath(pathname: string, requestTypeParam?: AgentRequestType): AgentContext {
 		const id = page.params.id ?? page.params.chatId ?? page.params.sessionId ?? '';
 		if (pathname.startsWith('/chat'))
 			return { surface: 'chat', entityType: 'chat', entityId: id || undefined, title: 'Chat' };
+		if (pathname === '/contracts/create')
+			return { surface: 'contract', entityType: 'contract', title: 'New contract' };
 		if (pathname.startsWith('/contracts'))
 			return {
 				surface: 'contract',
@@ -93,7 +107,12 @@
 				title: 'Contract'
 			};
 		if (pathname === '/requests/new')
-			return { surface: 'request', entityType: 'request', title: 'New request' };
+			return {
+				surface: 'request',
+				entityType: 'request',
+				...(requestTypeParam ? { requestType: requestTypeParam } : {}),
+				title: 'New request'
+			};
 		if (
 			pathname.startsWith('/requests') ||
 			pathname.startsWith('/my-requests') ||
@@ -104,17 +123,18 @@
 				surface: 'request',
 				entityType: 'request',
 				entityId: id || undefined,
+				...(requestTypeParam && id ? { requestType: requestTypeParam } : {}),
 				title: 'Request'
 			};
-		if (pathname.startsWith('/agent')) return { surface: 'home', title: 'Ask Gefifi' };
+		if (pathname.startsWith('/agent')) return { surface: 'home' };
 		if (pathname.startsWith('/opportunities'))
 			return { surface: 'opportunity', title: 'Opportunities' };
 		if (pathname.startsWith('/profile')) return { surface: 'profile', title: 'Profile' };
-		return { surface: 'home', title: 'Workspace' };
+		return { surface: 'home' };
 	}
 
 	$effect(() => {
-		setAgentContext(contextForPath(path));
+		setAgentContext(contextForPath(path, requestType));
 	});
 
 	// The login response is a mutation, so the API response rewriter does not

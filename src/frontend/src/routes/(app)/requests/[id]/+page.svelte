@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { onDestroy } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import {
 		Alert,
@@ -118,6 +119,7 @@
 		WarningCircleIcon
 	} from 'phosphor-svelte';
 	import { openAgent, setAgentContext } from '$lib/agent/agentUi.svelte';
+	import type { AgentContext } from '$lib/agent/types';
 	import apiClient, { ApiError } from '$lib/api';
 	import {
 		formatDate,
@@ -249,6 +251,10 @@
 	let quoteCurrencyValue = $state<string[]>(['INR']);
 
 	let requestSequence = 0;
+
+	onDestroy(() => {
+		requestSequence += 1;
+	});
 
 	const workRequest = $derived(requestType === 'work' && request ? (request as WorkRequest) : null);
 	const materialRequest = $derived(
@@ -584,8 +590,14 @@
 		if (resolvingKey === key) return;
 		resolvingKey = key;
 
+		const sequence = ++requestSequence;
 		try {
 			const resolved = await apiClient.getRequestById(requestId);
+			if (sequence !== requestSequence) {
+				if (resolvingKey === key) resolvingKey = '';
+				return;
+			}
+			resolvingKey = '';
 			const url = new URL(page.url);
 			url.searchParams.set('type', resolved.type);
 			await goto(resolve(`/requests/${encodeURIComponent(requestId)}${url.search}${url.hash}`), {
@@ -594,7 +606,12 @@
 				keepFocus: true
 			});
 		} catch (error: unknown) {
+			if (sequence !== requestSequence) {
+				if (resolvingKey === key) resolvingKey = '';
+				return;
+			}
 			resolvingKey = '';
+			setAgentContext({ surface: 'request' });
 			if (isNotFound(error)) {
 				notFound = true;
 			} else {
@@ -616,6 +633,7 @@
 		if (!requestId || !user || !token) return;
 
 		if (type !== 'work' && type !== 'material') {
+			loadedKey = '';
 			void resolveRequestType(requestId);
 			return;
 		}
@@ -1177,6 +1195,20 @@
 		return map;
 	}
 
+	function requestAgentContext(
+		requestId: string,
+		type: RequestType,
+		requestTitle?: string
+	): AgentContext {
+		return {
+			surface: 'request',
+			entityType: 'request',
+			entityId: requestId,
+			requestType: type,
+			title: requestTitle?.trim() || 'Request'
+		};
+	}
+
 	async function loadRequest(requestId: string, type: RequestType): Promise<void> {
 		const sequence = ++requestSequence;
 
@@ -1223,16 +1255,12 @@
 			request = next;
 			isLoading = false;
 
-			setAgentContext({
-				surface: 'request',
-				entityType: 'request',
-				entityId: requestId,
-				title: next.title?.trim() || 'Request'
-			});
+			setAgentContext(requestAgentContext(requestId, type, next.title));
 
 			loadRelated(requestId, type, next, sequence);
 		} catch (error: unknown) {
 			if (sequence !== requestSequence) return;
+			setAgentContext({ surface: 'request' });
 
 			if (isNotFound(error)) {
 				notFound = true;
@@ -1625,12 +1653,11 @@
 	}
 
 	function askGefifi(): void {
-		openAgent({
-			surface: 'request',
-			entityType: 'request',
-			entityId: id,
-			title: title
-		});
+		if (!id || !requestType) {
+			openAgent();
+			return;
+		}
+		openAgent(requestAgentContext(id, requestType, request?.title ?? title));
 	}
 </script>
 

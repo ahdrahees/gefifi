@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { onDestroy } from 'svelte';
 	import {
 		Alert,
 		AlertActions,
@@ -75,6 +76,8 @@
 		WarningCircleIcon,
 		WrenchIcon
 	} from 'phosphor-svelte';
+	import { setAgentContext } from '$lib/agent/agentUi.svelte';
+	import type { AgentContext } from '$lib/agent/types';
 	import apiClient, { ApiError, type WorkRequestResponse } from '$lib/api';
 	import { formatFileSize, formatStatus } from '$lib/format';
 	import { authState } from '$lib/states/auth.svelte';
@@ -352,6 +355,10 @@
 	let loadedKey = '';
 	let requestSequence = 0;
 
+	onDestroy(() => {
+		requestSequence += 1;
+	});
+
 	const workRequest = $derived(requestType === 'work' && request ? (request as WorkRequest) : null);
 	const materialRequest = $derived(
 		requestType === 'material' && request ? (request as MaterialRequest) : null
@@ -520,6 +527,20 @@
 		};
 	}
 
+	function requestEditAgentContext(
+		requestId: string,
+		type: RequestType,
+		requestTitle?: string
+	): AgentContext {
+		return {
+			surface: 'request',
+			entityType: 'request',
+			entityId: requestId,
+			requestType: type,
+			title: requestTitle?.trim() || 'Request'
+		};
+	}
+
 	async function loadRequest(id: string): Promise<void> {
 		const sequence = ++requestSequence;
 
@@ -543,8 +564,10 @@
 			requestType = type;
 			request = data;
 			hydrateForms(type, data);
+			setAgentContext(requestEditAgentContext(id, type, data.title));
 		} catch (cause) {
 			if (sequence !== requestSequence) return;
+			setAgentContext({ surface: 'request' });
 
 			if (cause instanceof ApiError) {
 				if (cause.status === 401) signedOut = true;

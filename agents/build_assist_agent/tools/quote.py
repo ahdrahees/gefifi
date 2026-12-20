@@ -5,24 +5,27 @@ import httpx
 from google.adk.tools import ToolContext
 
 from build_assist_agent.config import API_BASE_URL
+from build_assist_agent.page_context import resolve_request_context
 from build_assist_agent.tool_types import HTTPStatusErrorResponse
 
 logger = logging.getLogger(__name__)
 
 # Tool to get quotes for a request
 async def get_quotes_for_request(
-    request_id: str,
-    request_type: Literal["work", "material"],
     tool_context: ToolContext,
+    request_id: Optional[str] = None,
+    request_type: Optional[Literal["work", "material"]] = None,
 ) -> dict[str, Any]:
     """
     Get all quotes submitted by experts or suppliers for a specific work or material request.
 
     Use this tool when a customer wants to view quotes submitted for their work requests or material requests.
+    When the user refers to "this request" on their current page, omit request_id and request_type;
+    they are resolved automatically from the current page context.
 
     Args:
-        request_id (str): The ID of the work request or material request.
-        request_type (Literal["work", "material"]): The type of request: "work" (for expert/work request) or "material" (for material request).
+        request_id (str, optional): The ID of the work request or material request. Omit to use the request currently open on the user's page.
+        request_type (Literal["work", "material"], optional): The type of request: "work" (for expert/work request) or "material" (for material request). Omit to use the current page context.
 
     Returns:
         dict: A dictionary containing:
@@ -30,6 +33,19 @@ async def get_quotes_for_request(
             - quotes (list): List of quotes with details of the sender and amount.
             - message (str): Success/Error message.
     """
+    resolved_id, resolved_type = resolve_request_context(
+        request_id, request_type, tool_context.state
+    )
+    if not resolved_id or resolved_type not in ("work", "material"):
+        return {
+            "status": "error",
+            "error_message": (
+                "Request context is missing. Ask the user which request they mean "
+                "or use a list tool to find it."
+            ),
+        }
+    request_id = resolved_id
+    request_type = resolved_type
     logger.info("TOOL[get_quotes_for_request]: fetching quotes for request %s (type: %s)", request_id, request_type)
     try:
         token: str = (

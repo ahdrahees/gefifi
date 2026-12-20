@@ -12,6 +12,7 @@ from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai.types import Part
 
+from build_assist_agent.page_context import resolve_request_id
 from build_assist_agent.tool_types import HTTPStatusErrorResponse, UploadResponse
 
 from .artifact_utils import resolve_upload_filenames
@@ -616,15 +617,16 @@ async def get_active_user_expert_requests(tool_context: ToolContext) -> dict[str
 
 
 async def get_a_expert_request_of_user_with_request_id(
-    request_id: str, tool_context: ToolContext
+    tool_context: ToolContext, request_id: Optional[str] = None
 ) -> dict[str, Any]:
     """
     Get a expert/work request posts of customer.
 
     Use this tool when you have a expert or work request ID and you want to retrieve or display the details of a specific request.
+    When the user refers to "this request" on their current page, omit request_id; it is resolved from the current page context.
 
     Args:
-        request_id (str): ID of the expert/work request to retrieve.
+        request_id (str, optional): ID of the expert/work request to retrieve. Omit to use the work request currently open on the user's page.
 
     Returns:
         dict: A dictionary containing the following:
@@ -632,6 +634,17 @@ async def get_a_expert_request_of_user_with_request_id(
             If 'status' is 'success', includes 'expert_request' key this will contain a expert/work request post and 'message' key with the success message and what to do next.
             If 'status' is 'error', includes an 'error_message' key.
     """
+    request_id = resolve_request_id(
+        request_id, tool_context.state, expected_type="work"
+    )
+    if not request_id:
+        return {
+            "status": "error",
+            "error_message": (
+                "No work request is selected. Ask the user which request they mean "
+                "or use a list tool to find it."
+            ),
+        }
     logger.info(
         "TOOL[get_a_expert_request_of_user_with_request_id]: called with request_id: %s",
         request_id,
@@ -1121,7 +1134,7 @@ async def update_expert_request_status_tool_guardrail(
 
     try:
         response: dict[str, Any] = await get_a_expert_request_of_user_with_request_id(
-            request_id, tool_context
+            request_id=request_id, tool_context=tool_context
         )
 
         # function status

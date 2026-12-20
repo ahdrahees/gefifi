@@ -21,7 +21,7 @@
 	} from 'phosphor-svelte';
 	import AgentConversation from '$lib/agent/AgentConversation.svelte';
 	import { agentUi, closeAgent } from '$lib/agent/agentUi.svelte';
-	import { describeAgentContext } from '$lib/agent/types';
+	import { describeAgentContext, hasDisplayableAgentContext } from '$lib/agent/types';
 	import { fetchAllSessions } from '$lib/services/agentChat';
 	import { agentLoaders } from '$lib/states/agent.svelte';
 	import { authState } from '$lib/states/auth.svelte';
@@ -71,11 +71,13 @@
 				</div>
 				<div class="min-w-0 flex-1">
 					<DrawerTitle class="display-sm">Ask Gefifi</DrawerTitle>
-					<div class="mt-1">
-						<Badge variant="outline" size="sm" class="max-w-full">
-							<span class="block min-w-0 truncate">{describeAgentContext(agentUi.context)}</span>
-						</Badge>
-					</div>
+					{#if hasDisplayableAgentContext(agentUi.context)}
+						<div class="mt-1">
+							<Badge variant="outline" size="sm" class="max-w-full">
+								<span class="block min-w-0 truncate">{describeAgentContext(agentUi.context)}</span>
+							</Badge>
+						</div>
+					{/if}
 					<DrawerDescription class="sr-only">Your AI workspace assistant</DrawerDescription>
 				</div>
 				<div class="flex shrink-0 items-center gap-1">

@@ -306,7 +306,7 @@
 		}
 
 		if (command.prompt !== undefined) {
-			openAgent({ surface: 'home' }, command.prompt);
+			openAgent(undefined, command.prompt);
 			closeCommandPalette();
 			return;
 		}

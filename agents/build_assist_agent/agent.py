@@ -19,6 +19,7 @@ from google.adk.events.event import Event
 from google.genai import types
 
 from build_assist_agent.approval import build_approval
+from build_assist_agent.page_context import inject_page_context_before_model
 
 # Import tool guardrails
 from build_assist_agent.tools.expert_request import (
@@ -320,10 +321,12 @@ class RoleRouterAgent(BaseAgent):
                 yield event
 
 
-# Register tool callback to sub-agents
-customer_agent.before_tool_callback = before_tool_callback
-expert_agent.before_tool_callback = before_tool_callback
-supplier_agent.before_tool_callback = before_tool_callback
+# Register callbacks on the role sub-agents. The root router is a plain
+# BaseAgent, so model callbacks must be attached to the LlmAgents that call the
+# model.
+for _agent in (customer_agent, expert_agent, supplier_agent):
+    _agent.before_model_callback = inject_page_context_before_model
+    _agent.before_tool_callback = before_tool_callback
 
 # Instantiate root agent
 root_agent = RoleRouterAgent(

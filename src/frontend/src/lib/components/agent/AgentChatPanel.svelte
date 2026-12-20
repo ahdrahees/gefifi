@@ -1,5 +1,6 @@
 <!-- src/frontend/src/lib/components/agent/AgentChatPanel.svelte -->
 <script lang="ts">
+	import { agentUi } from '$lib/agent/agentUi.svelte';
 	import { authState } from '$lib/states/auth.svelte';
 	import { inlineAgentState } from '$lib/states/inlineAgent.svelte';
 	import { sessionEventsState, artifactsState, agentLoaders } from '$lib/states/agent.svelte';
@@ -91,9 +92,9 @@
 		isSending = true;
 		try {
 			if (inlineAgentState.sessionId) {
-				await sendChat(inlineAgentState.sessionId, userId, message, files);
+				await sendChat(inlineAgentState.sessionId, userId, message, files, agentUi.context);
 			} else {
-				await newInlineChat(userId, message, files);
+				await newInlineChat(userId, message, files, agentUi.context);
 			}
 		} catch (error) {
 			console.error('[AgentChatPanel] Error sending message:', error);

@@ -461,7 +461,7 @@
 			<Button
 				variant="outline"
 				class="btn-secondary"
-				onclick={() => openAgent({ surface: 'opportunity' }, agentPrompt)}
+				onclick={() => openAgent(undefined, agentPrompt)}
 			>
 				<SparkleIcon aria-hidden="true" />
 				Ask Gefifi
@@ -490,7 +490,7 @@
 						</a>
 					{/snippet}
 				</Button>
-				<Button size="sm" variant="link" onclick={() => openAgent({ surface: 'opportunity' })}>
+				<Button size="sm" variant="link" onclick={() => openAgent()}>
 					Ask Gefifi
 				</Button>
 			</EmptyActions>
@@ -615,7 +615,7 @@
 					<Button
 						size="sm"
 						variant="link"
-						onclick={() => openAgent({ surface: 'opportunity' }, agentPrompt)}
+						onclick={() => openAgent(undefined, agentPrompt)}
 					>
 						Ask Gefifi
 					</Button>

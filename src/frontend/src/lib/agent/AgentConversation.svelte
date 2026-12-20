@@ -86,6 +86,7 @@
 	);
 	const role = $derived<RoleKey>(authState.user?.userType ?? 'customer');
 	const content = $derived(roleContent[role]);
+	const turnContext = $derived(context ?? agentUi.context);
 
 	let loadingId = $state<string | null>(null);
 	let lastFetchedId: string | null = null;
@@ -180,9 +181,9 @@
 		error = null;
 		try {
 			if (activeSessionId) {
-				await sendChat(activeSessionId, userId, message, detail.files);
+				await sendChat(activeSessionId, userId, message, detail.files, turnContext);
 			} else {
-				const createdId = await newInlineChat(userId, message, detail.files, context);
+				const createdId = await newInlineChat(userId, message, detail.files, turnContext);
 				onstarted?.(createdId);
 			}
 		} catch (cause) {
@@ -370,7 +371,7 @@
 		<AgentComposer
 			disabled={isBusy || Boolean(visibleLoadError)}
 			placeholder={activeSessionId ? 'Reply to Gefifi…' : 'Ask Gefifi…'}
-			{context}
+			context={turnContext}
 			dictationScope={activeSessionId ?? 'new-inline-chat'}
 			onsubmit={handleSend}
 		/>

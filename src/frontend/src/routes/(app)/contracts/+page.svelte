@@ -470,7 +470,7 @@
 			<Button
 				variant="outline"
 				class="btn-secondary"
-				onclick={() => openAgent({ surface: 'contract' })}
+				onclick={() => openAgent()}
 			>
 				<SparkleIcon aria-hidden="true" />
 				Ask Gefifi
@@ -553,7 +553,7 @@
 					size="sm"
 					variant="outline"
 					class="btn-secondary"
-					onclick={() => openAgent({ surface: 'contract' })}
+					onclick={() => openAgent()}
 				>
 					Ask Gefifi
 				</Button>
@@ -586,7 +586,7 @@
 						View all contracts
 					</Button>
 				{/if}
-				<Button size="sm" variant="link" onclick={() => openAgent({ surface: 'contract' })}>
+				<Button size="sm" variant="link" onclick={() => openAgent()}>
 					Ask Gefifi
 				</Button>
 			</EmptyActions>

@@ -5,6 +5,7 @@ from google.adk.tools.load_artifacts_tool import load_artifacts_tool
 
 from build_assist_agent.approval import APPROVAL_INSTRUCTION
 from build_assist_agent.config import MODEL_ENV_PASSED, LITELLM_EXTRA_HEADERS
+from build_assist_agent.page_context import PAGE_CONTEXT_INSTRUCTION
 from build_assist_agent.tools.find_professionals import (
     find_a_user_by_id,
     find_experts,
@@ -59,6 +60,8 @@ customer_agent = Agent(
         "5. Finding Professionals & Suppliers: When a customer asks to find suppliers for a material request or list available suppliers, call `find_suppliers`. If they ask for experts, call `find_experts`. If no specific category is requested or if the strict search filter returns no exact match, present the full list of registered suppliers/experts returned by the tool so the user is never left without options.\n"
         "6. ID Abstraction (CRITICAL): Never show raw UUIDs (e.g., chat IDs, participant user IDs, or request IDs) to the user. They are technical and unfriendly. Always describe conversations, requests, or people using their human-readable name/title. Match the user's requests to the correct ID internally from the list of chats/requests and perform tool actions silently.\n"
         "7. Be friendly and professional, and present responses in a clean, human-readable format rather than raw JSON or API outputs.\n\n"
+        + PAGE_CONTEXT_INSTRUCTION
+        + "\n\n"
         + APPROVAL_INSTRUCTION
     ),
     tools=[

@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { onDestroy } from 'svelte';
 	import {
 		Alert,
 		AlertActions,
@@ -100,6 +101,10 @@
 	let errorStatus = $state<number | null>(null);
 
 	let requestSequence = 0;
+
+	onDestroy(() => {
+		requestSequence += 1;
+	});
 
 	const isCurrentUserCustomer = $derived(
 		Boolean(contract && currentUser && contract.customerId === currentUser.id)
