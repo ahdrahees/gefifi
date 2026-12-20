@@ -135,6 +135,7 @@
 		selectedProviderId,
 		type StatusAction
 	} from '$lib/requests/status-actions';
+	import { RequestTypeResolverTracker } from '$lib/requests/requestTypeResolver';
 	import { safeUrl } from '$lib/safeUrl';
 	import { coarseLocation } from '$lib/utils/location';
 	import type {
@@ -582,22 +583,22 @@
 	// effect covers direct loads. Refetch when the id, type, or signed-in user
 	// changes, and ignore stale in-flight responses.
 	let loadedKey = '';
-	let resolvingKey = '';
+	const resolverTracker = new RequestTypeResolverTracker();
 
 	async function resolveRequestType(requestId: string): Promise<void> {
 		if (!authState.user) return;
 		const key = `${authState.user.id}:${requestId}`;
-		if (resolvingKey === key) return;
-		resolvingKey = key;
+		if (!resolverTracker.canStart(key, requestSequence)) return;
 
 		const sequence = ++requestSequence;
+		resolverTracker.start(key, sequence);
 		try {
 			const resolved = await apiClient.getRequestById(requestId);
 			if (sequence !== requestSequence) {
-				if (resolvingKey === key) resolvingKey = '';
+				resolverTracker.clear(sequence);
 				return;
 			}
-			resolvingKey = '';
+			resolverTracker.clear(sequence);
 			const url = new URL(page.url);
 			url.searchParams.set('type', resolved.type);
 			await goto(resolve(`/requests/${encodeURIComponent(requestId)}${url.search}${url.hash}`), {
@@ -607,10 +608,10 @@
 			});
 		} catch (error: unknown) {
 			if (sequence !== requestSequence) {
-				if (resolvingKey === key) resolvingKey = '';
+				resolverTracker.clear(sequence);
 				return;
 			}
-			resolvingKey = '';
+			resolverTracker.clear(sequence);
 			setAgentContext({ surface: 'request' });
 			if (isNotFound(error)) {
 				notFound = true;

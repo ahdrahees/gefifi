@@ -187,9 +187,11 @@ def resolve_request_context(
 
     if not context_id:
         return None, explicit_type or None
-    if explicit_type and context_type and explicit_type != context_type:
-        return None, explicit_type
-    return context_id, explicit_type or context_type or None
+    if explicit_type:
+        if context_type != explicit_type:
+            return None, explicit_type
+        return context_id, explicit_type
+    return context_id, context_type or None
 
 
 def resolve_request_id(

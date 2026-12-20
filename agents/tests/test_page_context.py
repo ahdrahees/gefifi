@@ -130,6 +130,18 @@ def test_resolve_request_context_does_not_pair_mismatched_sources():
 
     assert resolve_request_context("material-id", None, state) == ("material-id", None)
     assert resolve_request_context(None, "material", state) == (None, "material")
+    untyped_state = {
+        PAGE_CONTEXT_STATE_KEY: {
+            "surface": "request",
+            "entityType": "request",
+            "entityId": "wr-waterproofing",
+        }
+    }
+    assert resolve_request_context(None, "material", untyped_state) == (
+        None,
+        "material",
+    )
+    assert resolve_request_context(None, "work", untyped_state) == (None, "work")
 
 
 def test_quote_tool_rejects_contract_page_context(monkeypatch):
@@ -214,6 +226,7 @@ def test_quote_tool_resolves_this_request_from_page_context(monkeypatch):
             return FakeResponse()
 
     monkeypatch.setattr(quote.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(quote, "API_BASE_URL", "http://localhost:3000")
     tool_context = SimpleNamespace(
         state={
             "temp:auth_token": "token",

@@ -110,7 +110,7 @@
 			return {
 				surface: 'request',
 				entityType: 'request',
-				...(requestTypeParam ? { requestType: requestTypeParam } : {}),
+				requestType: requestTypeParam ?? 'work',
 				title: 'New request'
 			};
 		if (
