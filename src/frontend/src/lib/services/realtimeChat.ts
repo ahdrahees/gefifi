@@ -25,6 +25,17 @@ export function realtimeStatusForSnapshot(fromCache: boolean): RealtimeStatus {
 	return fromCache ? 'cached' : 'connected';
 }
 
+/** Cache-empty and later metadata-only snapshots carry no new rows to deliver. */
+export function shouldIgnoreSnapshot(
+	fromCache: boolean,
+	metadataOnly: boolean,
+	serverSnapshotDelivered: boolean
+): boolean {
+	// Still deliver the first live snapshot so an empty result can replace
+	// stale rows loaded earlier by REST.
+	return metadataOnly && (fromCache || serverSnapshotDelivered);
+}
+
 export interface RealtimeSubscriptionOptions {
 	onStatus?: (status: RealtimeStatus) => void;
 }
@@ -86,16 +97,20 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 		const messagesQuery = query(messagesRef, orderBy('timestamp', 'desc'), limit(messageLimit));
 		let closed = false;
 		let generation = 0;
+		let serverSnapshotDelivered = false;
 
 		const unsubscribe = onSnapshot(
 			messagesQuery,
 			{ includeMetadataChanges: true },
 			async (snapshot) => {
-				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
+				const fromCache = snapshot.metadata.fromCache;
+				options?.onStatus?.(realtimeStatusForSnapshot(fromCache));
 				// Metadata-only transitions only change the connection status;
 				// the payload has not changed, so do not redo enrichment or
 				// trigger another REST reconciliation.
-				if (snapshot.docChanges().length === 0) return;
+				const metadataOnly = snapshot.docChanges().length === 0;
+				if (shouldIgnoreSnapshot(fromCache, metadataOnly, serverSnapshotDelivered)) return;
+				if (!fromCache) serverSnapshotDelivered = true;
 				const currentGeneration = ++generation;
 				const messages: Message[] = [];
 				snapshot.forEach((doc) => {
@@ -231,13 +246,17 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 			where('participants', 'array-contains', userId),
 			orderBy('updatedAt', 'desc')
 		);
+		let serverSnapshotDelivered = false;
 
 		return onSnapshot(
 			userChatsQuery,
 			{ includeMetadataChanges: true },
 			async (snapshot) => {
-				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
-				if (snapshot.docChanges().length === 0) return;
+				const fromCache = snapshot.metadata.fromCache;
+				options?.onStatus?.(realtimeStatusForSnapshot(fromCache));
+				const metadataOnly = snapshot.docChanges().length === 0;
+				if (shouldIgnoreSnapshot(fromCache, metadataOnly, serverSnapshotDelivered)) return;
+				if (!fromCache) serverSnapshotDelivered = true;
 				const chats: Chat[] = [];
 
 				// Prefer the preview stored on the chat document. Older chats

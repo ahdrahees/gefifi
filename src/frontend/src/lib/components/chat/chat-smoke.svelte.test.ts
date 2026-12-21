@@ -494,27 +494,69 @@ describe('chat redesign smoke', () => {
 		});
 	});
 
+	it('discards an earlier-page response after the loaded window is replaced', async () => {
+		type MessagesResult = Awaited<ReturnType<typeof mocks.getChatMessages>>;
+		const message = (id: string, content: string, timestamp: string) => ({
+			id,
+			senderId: 'local-expert-2',
+			content,
+			timestamp,
+			messageType: 'text' as const
+		});
+		let resolveEarlier: ((value: MessagesResult) => void) | undefined;
+
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: [
+					message('m50', 'Fifty', '2026-12-08T16:21:34.545Z'),
+					message('m51', 'Fifty-one', '2026-12-08T16:21:34.545Z')
+				],
+				totalCount: 100,
+				hasMore: true
+			}))
+			.mockImplementationOnce(
+				() =>
+					new Promise<MessagesResult>((resolve) => {
+						resolveEarlier = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => ({
+				messages: [
+					message('m103', 'Hundred three', '2026-12-09T16:21:34.545Z'),
+					message('m104', 'Hundred four', '2026-12-09T16:21:34.545Z')
+				],
+				totalCount: 100,
+				hasMore: true
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+		expect(await screen.findByText('Fifty')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Load earlier messages/i }));
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+
+		await fireEvent(document, new Event('visibilitychange'));
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(await screen.findByText('Hundred three')).toBeInTheDocument();
+
+		resolveEarlier?.({
+			messages: [
+				message('m1', 'One', '2026-12-07T16:21:34.545Z'),
+				message('m2', 'Two', '2026-12-07T16:21:34.545Z')
+			],
+			totalCount: 100,
+			hasMore: false
+		});
+
+		expect(
+			await screen.findByRole('button', { name: /Load earlier messages/i })
+		).toBeInTheDocument();
+		expect(screen.queryByText('One')).not.toBeInTheDocument();
+		expect(screen.queryByText('Fifty')).not.toBeInTheDocument();
+		expect(screen.getByText('Hundred three')).toBeInTheDocument();
+	});
+
 	it('restarts fallback polling when a realtime-triggered list refresh fails', async () => {
-		const intervalCallbacks: Array<() => void> = [];
-		const originalSetInterval = globalThis.setInterval;
-		const originalClearInterval = globalThis.clearInterval;
-		const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
-			handler: TimerHandler,
-			timeout?: number,
-			...args: unknown[]
-		) => {
-			if (timeout === 5000 && typeof handler === 'function') {
-				intervalCallbacks.push(() => handler());
-				return 101;
-			}
-			return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
-		}) as unknown as typeof setInterval);
-		const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
-			id?: unknown
-		) => {
-			if (id === 101) return;
-			(originalClearInterval as (input: unknown) => void)(id);
-		}) as unknown as typeof clearInterval);
+		const timers = capturePollingTimers();
 		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
 		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
 		let failNext = false;
@@ -541,21 +583,21 @@ describe('chat redesign smoke', () => {
 			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
 
 			realtimeOptions?.onStatus?.('connected');
-			const intervalsBeforeFailure = intervalCallbacks.length;
+			expect(timers.active.size).toBe(0);
 			failNext = true;
 			realtimeCallback?.(mocks.chats);
 
 			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(2), {
 				timeout: 2500
 			});
-			await waitFor(() => expect(intervalCallbacks.length).toBe(intervalsBeforeFailure + 1));
+			await waitFor(() => expect(timers.active.size).toBe(1));
 
-			intervalCallbacks[intervalCallbacks.length - 1]();
+			timers.runAll();
 			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(3));
+			await waitFor(() => expect(timers.active.size).toBe(0));
 			expect(screen.getByText('Meera Rao')).toBeInTheDocument();
 		} finally {
-			setIntervalSpy.mockRestore();
-			clearIntervalSpy.mockRestore();
+			timers.restore();
 		}
 	});
 
@@ -661,26 +703,7 @@ describe('chat redesign smoke', () => {
 	});
 
 	it('restarts fallback polling when a realtime-triggered thread refresh fails', async () => {
-		const intervalCallbacks: Array<() => void> = [];
-		const originalSetInterval = globalThis.setInterval;
-		const originalClearInterval = globalThis.clearInterval;
-		const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
-			handler: TimerHandler,
-			timeout?: number,
-			...args: unknown[]
-		) => {
-			if (timeout === 5000 && typeof handler === 'function') {
-				intervalCallbacks.push(() => handler());
-				return 101;
-			}
-			return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
-		}) as unknown as typeof setInterval);
-		const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
-			id?: unknown
-		) => {
-			if (id === 101) return;
-			(originalClearInterval as (input: unknown) => void)(id);
-		}) as unknown as typeof clearInterval);
+		const timers = capturePollingTimers();
 		let realtimeCallback: (() => void) | undefined;
 		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
 		let failNext = false;
@@ -713,26 +736,26 @@ describe('chat redesign smoke', () => {
 			).toBeInTheDocument();
 
 			realtimeOptions?.onStatus?.('connected');
-			const intervalsBeforeFailure = intervalCallbacks.length;
+			expect(timers.active.size).toBe(0);
 			failNext = true;
 			realtimeCallback?.();
 
 			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2), {
 				timeout: 2500
 			});
-			await waitFor(() => expect(intervalCallbacks.length).toBe(intervalsBeforeFailure + 1));
+			await waitFor(() => expect(timers.active.size).toBe(1));
 			expect(await screen.findByText('Messages may be out of date')).toBeInTheDocument();
 
 			// The fallback poll respects the 900ms refresh throttle.
 			await new Promise((resolve) => setTimeout(resolve, 950));
-			intervalCallbacks[intervalCallbacks.length - 1]();
+			timers.runAll();
 			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
 			await waitFor(() =>
 				expect(screen.queryByText('Messages may be out of date')).not.toBeInTheDocument()
 			);
+			expect(timers.active.size).toBe(0);
 		} finally {
-			setIntervalSpy.mockRestore();
-			clearIntervalSpy.mockRestore();
+			timers.restore();
 		}
 	});
 });

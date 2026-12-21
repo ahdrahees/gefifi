@@ -26,7 +26,11 @@ vi.mock('$lib/services/secureUrls', () => ({
 	secureMessageUrls: mocks.secureMessageUrls
 }));
 
-import { realtimeChatService, realtimeStatusForSnapshot } from './realtimeChat';
+import {
+	realtimeChatService,
+	realtimeStatusForSnapshot,
+	shouldIgnoreSnapshot
+} from './realtimeChat';
 
 describe('realtimeChat connection status', () => {
 	beforeEach(() => {
@@ -37,6 +41,14 @@ describe('realtimeChat connection status', () => {
 	it('maps cache-only snapshots to cached and live snapshots to connected', () => {
 		expect(realtimeStatusForSnapshot(true)).toBe('cached');
 		expect(realtimeStatusForSnapshot(false)).toBe('connected');
+	});
+
+	it('skips cache-empty and later metadata-only snapshots but keeps first live ones', () => {
+		expect(shouldIgnoreSnapshot(true, true, false)).toBe(true);
+		expect(shouldIgnoreSnapshot(true, true, true)).toBe(true);
+		expect(shouldIgnoreSnapshot(false, true, true)).toBe(true);
+		expect(shouldIgnoreSnapshot(false, true, false)).toBe(false);
+		expect(shouldIgnoreSnapshot(true, false, true)).toBe(false);
 	});
 
 	it('watches metadata changes and only reports connected for non-cache message snapshots', async () => {
@@ -61,12 +73,16 @@ describe('realtimeChat connection status', () => {
 			forEach: () => {}
 		});
 		await snapshotHandler?.(snapshot(true));
+		expect(callback).not.toHaveBeenCalled();
+		await snapshotHandler?.(snapshot(false));
+		expect(callback).toHaveBeenCalledTimes(1);
 		await snapshotHandler?.(snapshot(false));
 		await snapshotHandler?.(snapshot(true));
 
-		expect(statuses).toEqual(['cached', 'connected', 'cached']);
-		expect(callback).not.toHaveBeenCalled();
-		expect(mocks.secureMessageUrls).not.toHaveBeenCalled();
+		expect(statuses).toEqual(['cached', 'connected', 'connected', 'cached']);
+		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledWith([]);
+		expect(mocks.secureMessageUrls).toHaveBeenCalledTimes(1);
 	});
 
 	it('watches metadata changes and only reports connected for non-cache chat-list snapshots', async () => {
@@ -91,11 +107,15 @@ describe('realtimeChat connection status', () => {
 			docs: []
 		});
 		await snapshotHandler?.(snapshot(true));
+		expect(callback).not.toHaveBeenCalled();
+		await snapshotHandler?.(snapshot(false));
+		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledWith([]);
 		await snapshotHandler?.(snapshot(false));
 		await snapshotHandler?.(snapshot(true));
 
-		expect(statuses).toEqual(['cached', 'connected', 'cached']);
-		expect(callback).not.toHaveBeenCalled();
+		expect(statuses).toEqual(['cached', 'connected', 'connected', 'cached']);
+		expect(callback).toHaveBeenCalledTimes(1);
 		expect(mocks.getDocs).not.toHaveBeenCalled();
 	});
 

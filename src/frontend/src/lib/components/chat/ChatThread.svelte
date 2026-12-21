@@ -91,6 +91,7 @@
 	let lastRefreshAt = 0;
 	let realtimeConnected = false;
 	let reconcileFailed = false;
+	let messageWindowGeneration = 0;
 	let lastSignature = '';
 	const localAudioUrls: string[] = [];
 
@@ -196,6 +197,7 @@
 		const element = messagesEl;
 		const previousHeight = element?.scrollHeight ?? 0;
 		const previousTop = element?.scrollTop ?? 0;
+		const requestGeneration = messageWindowGeneration;
 
 		try {
 			const oldestLoaded = serverMessages[0];
@@ -207,6 +209,7 @@
 			});
 
 			if (destroyed) return;
+			if (requestGeneration !== messageWindowGeneration) return;
 
 			const earlier = response.messages ?? [];
 			if (earlier.length > 0) {
@@ -223,6 +226,7 @@
 				element.scrollTop = element.scrollHeight - previousHeight + previousTop;
 			}
 		} catch (error: unknown) {
+			if (requestGeneration !== messageWindowGeneration) return;
 			messagesError = errorText(error, 'Could not load earlier messages.');
 			messagesErrorStatus = errorStatusOf(error);
 		} finally {
@@ -255,6 +259,7 @@
 		hasEarlierMessages = false;
 		messageTotal = 0;
 		reconcileFailed = false;
+		messageWindowGeneration += 1;
 
 		const [chatResult, messagesResult] = await Promise.allSettled([
 			apiClient.getChatById(chatId),
@@ -325,6 +330,9 @@
 			const missedWindow = Boolean(
 				previousLatest && windowOldest && compareMessageOrder(previousLatest, windowOldest) < 0
 			);
+			if (missedWindow) {
+				messageWindowGeneration += 1;
+			}
 			const combined = new Map<string, Message>();
 			if (!missedWindow) {
 				for (const message of serverMessages) combined.set(message.id, message);
