@@ -313,7 +313,7 @@ describe('chat redesign smoke', () => {
 		});
 
 		expect(screen.getByText('Bathroom waterproofing')).toBeInTheDocument();
-		expect(screen.getByText(/145,000/)).toBeInTheDocument();
+		expect(screen.getByText(/1,45,000/)).toBeInTheDocument();
 		expect(screen.getByText('Work request')).toBeInTheDocument();
 		expect(container.firstElementChild?.className).toContain('justify-start');
 	});
