@@ -37,12 +37,12 @@
 	const ARTIFACT_REGEX = /\[Uploaded Artifact: "([^"]+)"\]/g;
 
 	const assistantMarkdownClass =
-		'prose prose-sm dark:prose-invert max-w-none break-words [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:ps-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:ps-4 [&_li]:my-0.5 [&_h1]:my-2 [&_h1]:text-[20px] [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[16px] [&_h2]:font-semibold [&_h3]:my-1 [&_h3]:text-sm [&_h3]:font-semibold [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-surface-subtle [&_pre]:p-2 [&_pre]:text-[12px] [&_code]:font-mono [&_code]:text-[12px] [&_a]:text-brand [&_a]:underline [&_blockquote]:my-1 [&_blockquote]:border-s-2 [&_blockquote]:border-hairline-strong [&_blockquote]:ps-2 [&_blockquote]:text-muted-foreground';
+		'prose prose-sm dark:prose-invert max-w-none [overflow-wrap:anywhere] [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:ps-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:ps-4 [&_li]:my-0.5 [&_h1]:my-2 [&_h1]:text-[20px] [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[16px] [&_h2]:font-semibold [&_h3]:my-1 [&_h3]:text-sm [&_h3]:font-semibold [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-surface-subtle [&_pre]:p-2 [&_pre]:text-[12px] [&_pre]:max-w-full [&_pre]:[overflow-wrap:normal] [&_code]:font-mono [&_code]:text-[12px] [&_a]:text-brand [&_a]:underline [&_blockquote]:my-1 [&_blockquote]:border-s-2 [&_blockquote]:border-hairline-strong [&_blockquote]:ps-2 [&_blockquote]:text-muted-foreground [&_table]:my-2 [&_table]:block [&_table]:w-full [&_table]:max-w-full [&_table]:overflow-x-auto [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-md [&_video]:h-auto [&_video]:max-w-full [&_svg]:max-w-full';
 
 	// The user bubble is inverted per theme, so typography is applied without
 	// the `prose` palette (which would force a dark body colour on light text).
 	const userMarkdownClass =
-		'max-w-none break-words [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:ps-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:ps-4 [&_li]:my-0.5 [&_h1]:my-2 [&_h1]:text-[20px] [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[16px] [&_h2]:font-semibold [&_h3]:my-1 [&_h3]:text-sm [&_h3]:font-semibold [&_a]:underline [&_a]:underline-offset-2 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-action-hover [&_pre]:p-2 [&_pre]:text-[12px] [&_code]:font-mono [&_code]:text-[12px] [&_blockquote]:my-1 [&_blockquote]:border-s-2 [&_blockquote]:border-current/30 [&_blockquote]:ps-2';
+		'max-w-none [overflow-wrap:anywhere] [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:ps-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:ps-4 [&_li]:my-0.5 [&_h1]:my-2 [&_h1]:text-[20px] [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[16px] [&_h2]:font-semibold [&_h3]:my-1 [&_h3]:text-sm [&_h3]:font-semibold [&_a]:underline [&_a]:underline-offset-2 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-action-hover [&_pre]:p-2 [&_pre]:text-[12px] [&_pre]:max-w-full [&_pre]:[overflow-wrap:normal] [&_code]:font-mono [&_code]:text-[12px] [&_blockquote]:my-1 [&_blockquote]:border-s-2 [&_blockquote]:border-current/30 [&_blockquote]:ps-2 [&_table]:my-2 [&_table]:block [&_table]:w-full [&_table]:max-w-full [&_table]:overflow-x-auto [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-md [&_video]:h-auto [&_video]:max-w-full [&_svg]:max-w-full';
 
 	type ParsedPart = { type: 'text' | 'artifact'; value: string; artifact?: ArtifactPart };
 
@@ -280,7 +280,7 @@
 	});
 </script>
 
-<div class="flex flex-col gap-4 p-4">
+<div class="flex w-full min-w-0 flex-col gap-4 p-4">
 	{#each events as event, eventIndex (event.id ?? eventIndex)}
 		{#if shouldRenderEvent(event)}
 			{@const isUser = event.author === 'user'}
@@ -291,7 +291,7 @@
 			} = processEventContent(event.content)}
 			{@const toolCalls = isUser ? [] : getToolCalls(event, chatDirectory, toolResponsesByCallId)}
 
-			<div class="flex w-full {isUser ? 'justify-end' : 'justify-start'}">
+			<div class="flex w-full min-w-0 {isUser ? 'justify-end' : 'justify-start'}">
 				<div class="flex max-w-[85%] min-w-0 flex-col gap-2 sm:max-w-[75%]">
 					{#each messageApprovals as approval (approval.id)}
 						<AgentApprovalCard {approval} {artifacts} />
@@ -303,7 +303,7 @@
 							<img
 								src={url}
 								alt={artifact.value}
-								class="border-hairline bg-surface-subtle max-h-[280px] max-w-[280px] rounded-lg border object-contain"
+								class="border-hairline bg-surface-subtle max-h-[280px] max-w-[min(280px,100%)] rounded-lg border object-contain"
 							/>
 						{:else}
 							<div
@@ -328,14 +328,16 @@
 
 					{#each messageTexts as text, textIndex (textIndex)}
 						{#if isUser}
-							<div class="bg-action text-action-foreground rounded-lg px-3 py-2">
+							<div class="bg-action text-action-foreground max-w-full min-w-0 rounded-lg px-3 py-2">
 								<div class="body-sm {userMarkdownClass}">
 									<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized by DOMPurify in renderMarkdown -->
 									{@html renderMarkdown(text)}
 								</div>
 							</div>
 						{:else}
-							<div class="border-hairline bg-surface rounded-lg border px-3 py-2">
+							<div
+								class="border-hairline bg-surface max-w-full min-w-0 rounded-lg border px-3 py-2"
+							>
 								<div class="body-sm text-ink {assistantMarkdownClass}">
 									<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized by DOMPurify in renderMarkdown -->
 									{@html renderMarkdown(text)}
@@ -351,7 +353,7 @@
 					{/each}
 
 					{#if toolCalls.length > 0}
-						<Collapsible class="border-hairline bg-surface w-full rounded-md border">
+						<Collapsible class="border-hairline bg-surface w-full min-w-0 rounded-md border">
 							<CollapsibleTrigger class="px-2.5 py-1.5">
 								<span class="body-sm-strong">Tool activity ({toolCalls.length})</span>
 								<CollapsibleIndicator class="text-muted-foreground" />
@@ -362,7 +364,9 @@
 										{@const result = toolCall.callId
 											? toolResultsByCallId.get(toolCall.callId)
 											: undefined}
-										<div class="border-hairline bg-surface-subtle rounded-md border px-2 py-1.5">
+										<div
+											class="border-hairline bg-surface-subtle max-w-full min-w-0 rounded-md border px-2 py-1.5"
+										>
 											<div class="flex flex-wrap items-center gap-2">
 												<span class="body-sm text-ink min-w-0 flex-1 break-words">
 													{toolCall.label}
@@ -388,7 +392,7 @@
 													</CollapsibleTrigger>
 													<CollapsibleContent>
 														<pre
-															class="data-value bg-surface mt-1 max-h-32 overflow-auto rounded-sm p-2 break-all whitespace-pre-wrap">{toolCall.argsText}</pre>
+															class="data-value bg-surface mt-1 max-h-32 max-w-full overflow-auto rounded-sm p-2 break-all whitespace-pre-wrap">{toolCall.argsText}</pre>
 													</CollapsibleContent>
 												</Collapsible>
 											{/if}

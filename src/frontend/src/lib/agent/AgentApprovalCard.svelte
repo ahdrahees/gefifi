@@ -433,7 +433,7 @@
 	}
 </script>
 
-<Card size="sm" class="border-hairline bg-surface shadow-level-1 w-full max-w-xl">
+<Card size="sm" class="border-hairline bg-surface shadow-level-1 w-full max-w-xl min-w-0">
 	<CardHeader class="flex flex-col gap-1">
 		<div class="flex w-full items-center justify-between gap-2">
 			<p class="eyebrow-mono">Agent draft</p>
@@ -445,7 +445,7 @@
 				<Badge variant="warning" class="shrink-0">Needs approval</Badge>
 			{/if}
 		</div>
-		<CardTitle class="display-sm text-ink w-full">{approval.title}</CardTitle>
+		<CardTitle class="display-sm text-ink w-full break-words">{approval.title}</CardTitle>
 	</CardHeader>
 
 	<CardBody class="flex flex-col gap-3">
@@ -461,7 +461,9 @@
 		{/if}
 
 		{#if showPreview}
-			<p class="body-sm text-muted-foreground line-clamp-3 whitespace-pre-wrap">{preview}</p>
+			<p class="body-sm text-muted-foreground line-clamp-3 break-words whitespace-pre-wrap">
+				{preview}
+			</p>
 		{/if}
 
 		{#if approval.attachments && approval.attachments.length > 0}
