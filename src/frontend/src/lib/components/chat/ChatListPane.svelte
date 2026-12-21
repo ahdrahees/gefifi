@@ -210,7 +210,7 @@
 	}
 
 	function startPolling(): void {
-		if (pollTimer) return;
+		if (pollTimer || errorStatus === 401) return;
 		pollTimer = setInterval(() => {
 			if (!document.hidden) void fetchChats(true);
 		}, 5000);
@@ -221,6 +221,14 @@
 			clearInterval(pollTimer);
 			pollTimer = undefined;
 		}
+	}
+
+	function handleRealtimeStatus(status: 'connected' | 'error'): void {
+		if (destroyed) return;
+		// While the realtime listener is healthy its snapshot callback drives
+		// refreshes; the 5s timer is only the fallback.
+		if (status === 'connected') stopPolling();
+		else startPolling();
 	}
 
 	async function startRealtime(): Promise<void> {
@@ -240,29 +248,39 @@
 			realtimeAuthUnsub = onAuthStateChanged(auth, (firebaseUser) => {
 				realtimeUnsub?.();
 				realtimeUnsub = undefined;
-				if (destroyed || !firebaseUser) return;
+				if (destroyed) return;
+				if (!firebaseUser) {
+					startPolling();
+					return;
+				}
 
 				try {
-					realtimeUnsub = realtimeChatService.subscribeToUserChats(userId, (liveChats) => {
-						if (destroyed) return;
-						const next = { ...realtimeLast };
-						for (const live of liveChats) {
-							if (live.lastMessage) next[live.id] = live.lastMessage;
-						}
-						realtimeLast = next;
+					realtimeUnsub = realtimeChatService.subscribeToUserChats(
+						userId,
+						(liveChats) => {
+							if (destroyed) return;
+							const next = { ...realtimeLast };
+							for (const live of liveChats) {
+								if (live.lastMessage) next[live.id] = live.lastMessage;
+							}
+							realtimeLast = next;
 
-						if (realtimeTimer) clearTimeout(realtimeTimer);
-						realtimeTimer = setTimeout(() => {
-							realtimeTimer = undefined;
-							void fetchChats(true);
-						}, 500);
-					});
+							if (realtimeTimer) clearTimeout(realtimeTimer);
+							realtimeTimer = setTimeout(() => {
+								realtimeTimer = undefined;
+								void fetchChats(true);
+							}, 500);
+						},
+						{ onStatus: handleRealtimeStatus }
+					);
 				} catch (error) {
 					console.warn('[Chat] Firebase chat list listener could not start:', error);
+					startPolling();
 				}
 			});
 		} catch (error) {
 			console.warn('[Chat] Firebase is unavailable; using 5s polling.', error);
+			startPolling();
 		}
 	}
 

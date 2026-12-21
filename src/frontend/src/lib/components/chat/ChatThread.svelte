@@ -170,21 +170,15 @@
 	 * separately tracks how far back the user has loaded.
 	 */
 	async function fetchMessageWindow(resetOffset: boolean): Promise<MessagesResponse> {
-		let response = await apiClient.getChatMessages(chatId, {
+		const response = await apiClient.getChatMessages(chatId, {
 			limit: MESSAGE_WINDOW,
-			offset: Math.max(0, messageTotal - MESSAGE_WINDOW)
+			latest: true
 		});
 
 		const newestOffset = Math.max(0, response.totalCount - MESSAGE_WINDOW);
-		if (newestOffset !== Math.max(0, messageTotal - MESSAGE_WINDOW)) {
-			response = await apiClient.getChatMessages(chatId, {
-				limit: MESSAGE_WINDOW,
-				offset: newestOffset
-			});
-		}
-
+		const previousOffset = messageOffset;
 		messageTotal = response.totalCount;
-		if (resetOffset || messageOffset >= newestOffset) {
+		if (resetOffset || previousOffset >= newestOffset) {
 			messageOffset = newestOffset;
 		}
 		return response;
@@ -199,9 +193,14 @@
 		const previousTop = element?.scrollTop ?? 0;
 
 		try {
+			const oldestLoaded = serverMessages[0];
+			if (!oldestLoaded) return;
 			const limit = Math.min(MESSAGE_WINDOW, messageOffset);
-			const offset = messageOffset - limit;
-			const response = await apiClient.getChatMessages(chatId, { limit, offset });
+			const response = await apiClient.getChatMessages(chatId, {
+				limit,
+				before: oldestLoaded.timestamp,
+				beforeId: oldestLoaded.id
+			});
 
 			if (destroyed) return;
 
@@ -209,7 +208,8 @@
 			const combined = new Map(serverMessages.map((message) => [message.id, message]));
 			for (const message of earlier) combined.set(message.id, message);
 			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
-			messageOffset = offset;
+			messageOffset =
+				earlier.length === 0 ? 0 : Math.max(0, response.totalCount - serverMessages.length);
 			messageTotal = response.totalCount;
 			messagesError = '';
 			messagesErrorStatus = null;
@@ -335,7 +335,7 @@
 	}
 
 	function startPolling(): void {
-		if (pollTimer) return;
+		if (pollTimer || messagesErrorStatus === 401) return;
 		pollTimer = setInterval(() => {
 			if (!document.hidden) void refreshMessages(false);
 		}, 5000);
@@ -346,6 +346,14 @@
 			clearInterval(pollTimer);
 			pollTimer = undefined;
 		}
+	}
+
+	function handleRealtimeStatus(status: 'connected' | 'error'): void {
+		if (destroyed) return;
+		// The listener refreshes through scheduleRealtimeRefresh; the 5s timer
+		// is only the fallback when Firestore auth/listener is unavailable.
+		if (status === 'connected') stopPolling();
+		else startPolling();
 	}
 
 	function scheduleRealtimeRefresh(): void {
@@ -371,20 +379,27 @@
 			realtimeAuthUnsub = onAuthStateChanged(auth, (firebaseUser) => {
 				realtimeMessagesUnsub?.();
 				realtimeMessagesUnsub = undefined;
-				if (destroyed || !firebaseUser) return;
+				if (destroyed) return;
+				if (!firebaseUser) {
+					startPolling();
+					return;
+				}
 
 				try {
 					realtimeMessagesUnsub = realtimeChatService.subscribeToMessages(
 						chatId,
 						() => scheduleRealtimeRefresh(),
-						50
+						50,
+						{ onStatus: handleRealtimeStatus }
 					);
 				} catch (error) {
 					console.warn('[Chat] Firebase message listener could not start:', error);
+					startPolling();
 				}
 			});
 		} catch (error) {
 			console.warn('[Chat] Firebase is unavailable; using 5s polling.', error);
+			startPolling();
 		}
 	}
 
