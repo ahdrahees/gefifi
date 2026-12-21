@@ -4,7 +4,7 @@
 #   Firestore + Storage emulators :8080 / :9199
 #   ->  Express backend :3000  ->  ADK agent :8002
 #   ->  Vite frontend :5173 (published through QA_PUBLIC_URL, usually the
-#   Tailscale :8444 proxy).
+#   Tailscale address http://far.tail210796.ts.net:5173).
 #
 # Usage:
 #   bash scripts/run-local-dev.sh            # start everything not already up
@@ -20,7 +20,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="$ROOT_DIR/.tmp/local-dev"
 mkdir -p "$STATE_DIR"
 
-QA_PUBLIC_URL="${QA_PUBLIC_URL:-https://remotestar.tail210796.ts.net:8444}"
+QA_PUBLIC_URL="${QA_PUBLIC_URL:-http://far.tail210796.ts.net:5173}"
 API_BASE_LOCAL_URL="${API_BASE_LOCAL_URL:-$QA_PUBLIC_URL}"
 AGENT_BASE_LOCAL_URL="${AGENT_BASE_LOCAL_URL:-$QA_PUBLIC_URL}"
 AGENT_API_TARGET="${AGENT_API_TARGET:-http://[::1]:3000}"
