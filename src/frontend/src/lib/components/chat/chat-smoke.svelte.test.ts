@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => {
 		chats,
 		messages,
 		authUser: null as { uid: string } | null,
+		authCallback: null as ((user: unknown) => void) | null,
 		subscribeToMessages: vi.fn(
 			(
 				_chatId: string,
@@ -169,6 +170,7 @@ vi.mock('$lib/firebase', () => ({
 
 vi.mock('firebase/auth', () => ({
 	onAuthStateChanged: (_auth: unknown, callback: (user: unknown) => void) => {
+		mocks.authCallback = callback;
 		callback(mocks.authUser);
 		return () => {};
 	}
@@ -188,6 +190,7 @@ vi.mock('$lib/agent/agentUi.svelte', () => ({
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.authUser = null;
+	mocks.authCallback = null;
 	mocks.subscribeToMessages.mockImplementation(() => () => {});
 	mocks.subscribeToUserChats.mockImplementation(() => () => {});
 	mocks.getUserChats.mockImplementation(async () => mocks.chats);
@@ -206,6 +209,42 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 });
+
+function capturePollingTimers() {
+	const active = new Map<number, () => void>();
+	const originalSetInterval = globalThis.setInterval;
+	const originalClearInterval = globalThis.clearInterval;
+	let nextId = 5000;
+	const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+		handler: TimerHandler,
+		timeout?: number,
+		...args: unknown[]
+	) => {
+		if (timeout === 5000 && typeof handler === 'function') {
+			const id = nextId++;
+			active.set(id, () => handler());
+			return id;
+		}
+		return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
+	}) as unknown as typeof setInterval);
+	const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
+		id?: unknown
+	) => {
+		if (typeof id === 'number' && active.delete(id)) return;
+		(originalClearInterval as (input: unknown) => void)(id);
+	}) as unknown as typeof clearInterval);
+
+	return {
+		active,
+		runAll(): void {
+			for (const callback of [...active.values()]) callback();
+		},
+		restore(): void {
+			setIntervalSpy.mockRestore();
+			clearIntervalSpy.mockRestore();
+		}
+	};
+}
 
 describe('chat redesign smoke', () => {
 	it('renders the conversation list with the other participant', async () => {
@@ -552,6 +591,73 @@ describe('chat redesign smoke', () => {
 		expect(
 			screen.getByText('I can inspect the leak tomorrow morning.', { exact: false })
 		).toBeInTheDocument();
+	});
+
+	it('keeps fallback polling after auth-loss reset of realtimeConnected', async () => {
+		const timers = capturePollingTimers();
+		try {
+			mocks.authUser = { uid: 'local-customer' };
+			mocks.subscribeToUserChats.mockImplementation(() => () => {});
+
+			render(ChatListPane, { activeChatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			const options = mocks.subscribeToUserChats.mock.calls[0][2] as {
+				onStatus?: (status: string) => void;
+			};
+			options?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+
+			mocks.authCallback?.(null);
+			await waitFor(() => expect(timers.active.size).toBe(1));
+
+			const callsBefore = mocks.getUserChats.mock.calls.length;
+			timers.runAll();
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(callsBefore + 1));
+			// Without an active listener, a successful REST refresh must keep polling.
+			expect(timers.active.size).toBe(1);
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('keeps fallback polling when realtime resubscription fails', async () => {
+		const timers = capturePollingTimers();
+		try {
+			mocks.authUser = { uid: 'local-customer' };
+			let subscribeCalls = 0;
+			mocks.subscribeToMessages.mockImplementation(() => {
+				subscribeCalls += 1;
+				if (subscribeCalls > 1) throw new Error('listener unavailable');
+				return () => {};
+			});
+
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			const options = mocks.subscribeToMessages.mock.calls[0][3] as {
+				onStatus?: (status: string) => void;
+			};
+			options?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+
+			mocks.authCallback?.({ uid: 'local-customer' });
+			await waitFor(() => expect(subscribeCalls).toBe(2));
+			expect(timers.active.size).toBe(1);
+
+			const callsBefore = mocks.getChatMessages.mock.calls.length;
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(callsBefore + 1));
+			expect(timers.active.size).toBe(1);
+		} finally {
+			timers.restore();
+		}
 	});
 
 	it('restarts fallback polling when a realtime-triggered thread refresh fails', async () => {

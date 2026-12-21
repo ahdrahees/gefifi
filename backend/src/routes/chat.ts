@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import type { QuerySnapshot } from '@google-cloud/firestore';
+import type { DocumentSnapshot, QuerySnapshot } from '@google-cloud/firestore';
 import { FirestoreCollection } from '../data';
 import { Chat, Message, User, WorkRequest, MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
@@ -440,17 +440,28 @@ router.get(
 				// and older-page cursor read backwards/forwards from the cursor so
 				// Firestore never scans the skipped prefix.
 				const messagesRef = chatsDB.getCollectionRef().doc(chatId).collection('messages');
-				const countPromise = messagesRef.count().get();
 				let messagesSnapshot: QuerySnapshot | null = null;
 				let pageMode: 'latest' | 'before' | 'offset' = 'offset';
+				let cursorDoc: DocumentSnapshot | null = null;
+
+				// Validate a cursor before starting the count query so the early
+				// 400 cannot leave the count promise unhandled.
+				if (beforeId) {
+					cursorDoc = await messagesRef.doc(beforeId).get();
+					if (!cursorDoc.exists) {
+						return res.status(400).json({ message: 'Invalid history cursor.' });
+					}
+				}
+
+				const countPromise = messagesRef.count().get();
+				// A failing page query below returns from the catch block without
+				// awaiting countPromise, so handle that rejection to avoid an
+				// unhandled rejection.
+				void countPromise.catch(() => undefined);
 
 				if (before || beforeId) {
 					pageMode = 'before';
-					if (beforeId) {
-						const cursorDoc = await messagesRef.doc(beforeId).get();
-						if (!cursorDoc.exists) {
-							return res.status(400).json({ message: 'Invalid history cursor.' });
-						}
+					if (cursorDoc) {
 						messagesSnapshot = await messagesRef
 							.orderBy('timestamp', 'asc')
 							.endBefore(cursorDoc)

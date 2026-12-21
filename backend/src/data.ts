@@ -248,9 +248,13 @@ export class FirestoreCollection<T extends Identifiable> {
 	public async updateIf(
 		id: string,
 		predicate: (current: T) => boolean,
-		dataToUpdate: UpdateData<T>
+		dataToUpdate: Partial<Omit<T, 'id'>>
 	): Promise<{ updated: boolean; item: T | undefined }> {
-		if (Object.keys(dataToUpdate).length === 0) {
+		// Strip id at runtime too: a spread full object can bypass TS excess
+		// property checks and Firestore update() would rewrite the document id.
+		const safeData = { ...dataToUpdate } as Partial<T> & { id?: unknown };
+		delete safeData.id;
+		if (Object.keys(safeData).length === 0) {
 			throw new Error('updateIf requires at least one field to update.');
 		}
 		const docRef = this.collection.doc(id);
@@ -261,8 +265,8 @@ export class FirestoreCollection<T extends Identifiable> {
 			if (!predicate(current)) return { updated: false, item: current };
 			// update() replaces top-level fields (including complete maps) rather
 			// than deep-merging nested fields like set({ merge: true }).
-			transaction.update(docRef, dataToUpdate);
-			return { updated: true, item: { ...current, ...dataToUpdate } as T };
+			transaction.update(docRef, safeData as UpdateData<T>);
+			return { updated: true, item: { ...current, ...safeData } as T };
 		});
 	}
 
