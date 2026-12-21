@@ -1,9 +1,11 @@
 import { Router, Request, Response } from 'express';
+import type { QuerySnapshot } from '@google-cloud/firestore';
 import { FirestoreCollection } from '../data';
 import { Chat, Message, User, WorkRequest, MaterialRequest } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { getSignedAudioUrl } from '../file-storage';
 import { chatFileUpload } from './shared/middleware';
+import { isStoredLastMessageCurrent, toChatLastMessage } from './shared/chat-summary';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -14,36 +16,80 @@ const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialReq
 
 const router = Router();
 
+export function parseMessagePagination(query: {
+	limit?: unknown;
+	offset?: unknown;
+	latest?: unknown;
+	before?: unknown;
+	beforeId?: unknown;
+}): {
+	limit: number;
+	offset: number;
+	latest: boolean;
+	before: string | null;
+	beforeId: string | null;
+} {
+	const parsedLimit = typeof query.limit === 'string' ? parseInt(query.limit, 10) : 50;
+	const parsedOffset = typeof query.offset === 'string' ? parseInt(query.offset, 10) : 0;
+	const latest = query.latest === '1' || query.latest === 'true' || query.latest === true;
+	const before =
+		typeof query.before === 'string' && query.before.trim() ? query.before.trim() : null;
+	const beforeId =
+		typeof query.beforeId === 'string' && query.beforeId.trim() ? query.beforeId.trim() : null;
+	return {
+		limit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50,
+		offset: Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0,
+		latest,
+		before,
+		beforeId
+	};
+}
+
 // --- Chat Endpoints ---
 router.get('/chat', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
 	try {
 		const user = req.user as JwtPayload;
-		const allChats = await chatsDB.getAll();
-		const userChats = allChats.filter((chat: Chat) => chat.participants.includes(user.id));
+		const userChatsSnapshot = await chatsDB
+			.getCollectionRef()
+			.where('participants', 'array-contains', user.id)
+			.get();
+		const userChats = userChatsSnapshot.docs.map((doc) => doc.data() as Chat);
 
-		// Enrich each chat with its last message
+		// Use the preview stored on the chat document. Only older chats whose
+		// preview is missing or stale pay for a single latest-message lookup
+		// instead of reading every message in every conversation.
 		const enrichedChats = await Promise.all(
 			userChats.map(async (chat) => {
-				const messages = await chatsDB.getAllFromSubcollection<Message>(chat.id, 'messages');
-
-				let lastMessage = null;
-				if (messages.length > 0) {
-					// Sort messages by timestamp descending to find the most recent one
-					messages.sort(
-						(a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-					);
-					const latestMessage = messages[0];
-					lastMessage = {
-						id: latestMessage.id,
-						content: latestMessage.content,
-						timestamp: latestMessage.timestamp,
-						senderId: latestMessage.senderId
-					};
+				let lastMessage = isStoredLastMessageCurrent(chat) ? chat.lastMessage : null;
+				if (!lastMessage) {
+					const latestSnapshot = await chatsDB
+						.getCollectionRef()
+						.doc(chat.id)
+						.collection('messages')
+						.orderBy('timestamp', 'desc')
+						.limit(1)
+						.get();
+					if (!latestSnapshot.empty) {
+						const preview = toChatLastMessage(latestSnapshot.docs[0].data() as Message);
+						lastMessage = preview;
+						// Backfill legacy chats (even when updatedAt diverged) so later
+						// polls trust the stored preview without repeating this lookup.
+						void chatsDB
+							.updateIf(
+								chat.id,
+								(current) =>
+									!isStoredLastMessageCurrent(current) && current.updatedAt === chat.updatedAt,
+								{ lastMessage: preview, lastMessageSynced: true }
+							)
+							.catch((error) => {
+								console.warn(`Failed to backfill chat preview for ${chat.id}:`, error);
+							});
+					}
 				}
 
 				return {
 					...chat,
-					lastMessage: lastMessage
+					lastMessage
 				};
 			})
 		);
@@ -84,13 +130,18 @@ router.post('/chat', authenticateToken, async (req: AuthenticatedRequest, res: R
 					.json({ message: `Participant with ID ${pId} not found or is inactive.` });
 			}
 		}
-		const allChats = await chatsDB.getAll();
-		const existingChat = allChats.find(
-			(c: Chat) =>
-				c.participants.length === allParticipantIds.length &&
-				c.participants.every((p: string) => allParticipantIds.includes(p)) &&
-				c.workRequestId === workRequestId
-		);
+		const candidateChats = await chatsDB
+			.getCollectionRef()
+			.where('participants', 'array-contains', user.id)
+			.get();
+		const existingChat = candidateChats.docs
+			.map((doc) => doc.data() as Chat)
+			.find(
+				(c: Chat) =>
+					c.participants.length === allParticipantIds.length &&
+					c.participants.every((p: string) => allParticipantIds.includes(p)) &&
+					c.workRequestId === workRequestId
+			);
 		if (existingChat) {
 			return res.status(200).json({
 				message: 'Chat with these participants (and work request, if specified) already exists.',
@@ -120,6 +171,11 @@ router.post('/chat', authenticateToken, async (req: AuthenticatedRequest, res: R
 				timestamp: now
 			};
 			await chatsDB.createInSubcollection(createdChat.id, 'messages', initialMessage);
+			await chatsDB.update(createdChat.id, {
+				updatedAt: now,
+				lastMessage: toChatLastMessage(initialMessage)
+			});
+			createdChat.lastMessage = toChatLastMessage(initialMessage);
 		}
 		res.status(201).json(createdChat);
 	} catch (error: unknown) {
@@ -145,13 +201,18 @@ router.get('/chat/find', authenticateToken, async (req: AuthenticatedRequest, re
 		}
 
 		// Find chat between the two users
-		const allChats = await chatsDB.getAll();
-		const existingChat = allChats.find(
-			(chat: Chat) =>
-				chat.participants.length === 2 &&
-				chat.participants.includes(user1 as string) &&
-				chat.participants.includes(user2 as string)
-		);
+		const userChatsSnapshot = await chatsDB
+			.getCollectionRef()
+			.where('participants', 'array-contains', currentUserId)
+			.get();
+		const existingChat = userChatsSnapshot.docs
+			.map((doc) => doc.data() as Chat)
+			.find(
+				(chat: Chat) =>
+					chat.participants.length === 2 &&
+					chat.participants.includes(user1 as string) &&
+					chat.participants.includes(user2 as string)
+			);
 
 		res.json({ chat: existingChat || null });
 	} catch (error: unknown) {
@@ -247,11 +308,9 @@ router.post(
 				audioDuration > 0;
 
 			if (!hasValidContent && !hasValidImages && !hasValidAttachments && !hasValidVoiceMessage) {
-				return res
-					.status(400)
-					.json({
-						message: 'Message content, images, attachments, or voice message are required.'
-					});
+				return res.status(400).json({
+					message: 'Message content, images, attachments, or voice message are required.'
+				});
 			}
 			// If images are provided, but not in the correct format (e.g. not an array of strings)
 			if (images && Array.isArray(images) && images.length > 0 && !hasValidImages) {
@@ -308,7 +367,10 @@ router.post(
 				})
 			};
 			const createdMessage = await chatsDB.createInSubcollection(chatId, 'messages', newMessage);
-			await chatsDB.update(chatId, { updatedAt: now });
+			await chatsDB.update(chatId, {
+				updatedAt: now,
+				lastMessage: toChatLastMessage(newMessage)
+			});
 			res.status(201).json(createdMessage);
 		} catch (error: unknown) {
 			console.error('Error sending message:', error);
@@ -336,18 +398,57 @@ router.get(
 			}
 
 			// Get messages from subcollection with pagination (last 50 messages)
-			const limit = parseInt(req.query.limit as string) || 50;
-			const offset = parseInt(req.query.offset as string) || 0;
+			const { limit, offset, latest, before, beforeId } = parseMessagePagination(
+				req.query as {
+					limit?: unknown;
+					offset?: unknown;
+					latest?: unknown;
+					before?: unknown;
+					beforeId?: unknown;
+				}
+			);
 
 			try {
-				const allMessages = await chatsDB.getAllFromSubcollection<Message>(chatId, 'messages');
-				const sortedMessages = allMessages.sort(
-					(a: Message, b: Message) =>
-						new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-				);
+				// Let Firestore apply the page window and count instead of reading
+				// and sorting the entire thread on every poll. The newest window
+				// and older-page cursor read backwards/forwards from the cursor so
+				// Firestore never scans the skipped prefix.
+				const messagesRef = chatsDB.getCollectionRef().doc(chatId).collection('messages');
+				const countPromise = messagesRef.count().get();
+				let messagesSnapshot: QuerySnapshot | null = null;
 
-				// Apply pagination
-				const paginatedMessages = sortedMessages.slice(offset, offset + limit);
+				if (before) {
+					if (beforeId) {
+						const cursorDoc = await messagesRef.doc(beforeId).get();
+						if (cursorDoc.exists) {
+							messagesSnapshot = await messagesRef
+								.orderBy('timestamp', 'asc')
+								.endBefore(cursorDoc)
+								.limitToLast(limit)
+								.get();
+						}
+					}
+					if (!messagesSnapshot) {
+						messagesSnapshot = await messagesRef
+							.where('timestamp', '<', before)
+							.orderBy('timestamp', 'asc')
+							.limitToLast(limit)
+							.get();
+					}
+				} else if (latest) {
+					messagesSnapshot = await messagesRef.orderBy('timestamp', 'desc').limit(limit).get();
+				} else {
+					messagesSnapshot = await messagesRef
+						.orderBy('timestamp', 'asc')
+						.offset(offset)
+						.limit(limit)
+						.get();
+				}
+
+				const countSnapshot = await countPromise;
+				const paginatedMessages = messagesSnapshot.docs.map((doc) => doc.data() as Message);
+				if (latest) paginatedMessages.reverse();
+				const totalCount = countSnapshot.data().count;
 
 				// Generate signed URLs for voice messages
 				const messagesWithSignedUrls = await Promise.all(
@@ -370,8 +471,9 @@ router.get(
 
 				res.status(200).json({
 					messages: messagesWithSignedUrls,
-					totalCount: sortedMessages.length,
-					hasMore: offset + limit < sortedMessages.length
+					totalCount,
+					hasMore:
+						latest || before ? totalCount > paginatedMessages.length : offset + limit < totalCount
 				});
 			} catch (subcollectionError: unknown) {
 				// Handle case where messages subcollection doesn't exist yet
