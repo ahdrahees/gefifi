@@ -555,6 +555,45 @@ describe('chat redesign smoke', () => {
 		expect(screen.getByText('Hundred three')).toBeInTheDocument();
 	});
 
+	it('queues a realtime list refresh that overlaps an in-flight request', async () => {
+		type ChatsResult = Awaited<ReturnType<typeof mocks.getUserChats>>;
+		let resolveInFlight: ((chats: ChatsResult) => void) | undefined;
+		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToUserChats.mockImplementation((_userId, callback) => {
+			realtimeCallback = callback;
+			return () => {};
+		});
+		mocks.getUserChats
+			.mockImplementationOnce(async () => mocks.chats)
+			.mockImplementationOnce(
+				() =>
+					new Promise<ChatsResult>((resolve) => {
+						resolveInFlight = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => mocks.chats);
+
+		render(ChatListPane, { activeChatId: 'chat-plumbing' });
+		await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+		realtimeCallback?.(mocks.chats);
+		await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(2), {
+			timeout: 2500
+		});
+
+		realtimeCallback?.(mocks.chats);
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		expect(mocks.getUserChats).toHaveBeenCalledTimes(2);
+
+		resolveInFlight?.(mocks.chats);
+		await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(3));
+	});
+
 	it('restarts fallback polling when a realtime-triggered list refresh fails', async () => {
 		const timers = capturePollingTimers();
 		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
@@ -697,6 +736,93 @@ describe('chat redesign smoke', () => {
 			timers.runAll();
 			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(callsBefore + 1));
 			expect(timers.active.size).toBe(1);
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('queues a realtime refresh that overlaps an in-flight message request', async () => {
+		type MessagesResult = Awaited<ReturnType<typeof mocks.getChatMessages>>;
+		let resolveInFlight: ((value: MessagesResult) => void) | undefined;
+		let realtimeCallback: (() => void) | undefined;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback) => {
+			realtimeCallback = () => callback([]);
+			return () => {};
+		});
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: mocks.messages,
+				totalCount: mocks.messages.length,
+				hasMore: false
+			}))
+			.mockImplementationOnce(
+				() =>
+					new Promise<MessagesResult>((resolve) => {
+						resolveInFlight = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => ({
+				messages: [
+					...mocks.messages,
+					{
+						id: 'msg-queued',
+						senderId: 'local-customer',
+						content: 'Queued update',
+						timestamp: '2026-12-21T10:00:00.000Z',
+						messageType: 'text' as const
+					}
+				],
+				totalCount: 3,
+				hasMore: false
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+		await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('I can inspect the leak tomorrow morning.')).toBeInTheDocument();
+
+		realtimeCallback?.();
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2), {
+			timeout: 2500
+		});
+
+		realtimeCallback?.();
+		await new Promise((resolve) => setTimeout(resolve, 450));
+		expect(mocks.getChatMessages).toHaveBeenCalledTimes(2);
+
+		resolveInFlight?.({
+			messages: mocks.messages,
+			totalCount: mocks.messages.length,
+			hasMore: false
+		});
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(await screen.findByText('Queued update')).toBeInTheDocument();
+	});
+
+	it('throttles fallback polling refreshes within 900ms', async () => {
+		const timers = capturePollingTimers();
+		try {
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			expect(
+				await screen.findByText('I can inspect the leak tomorrow morning.')
+			).toBeInTheDocument();
+			await waitFor(() => expect(timers.active.size).toBe(1));
+			expect(mocks.getChatMessages).toHaveBeenCalledTimes(1);
+
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			timers.runAll();
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(mocks.getChatMessages).toHaveBeenCalledTimes(2);
+
+			await new Promise((resolve) => setTimeout(resolve, 950));
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
 		} finally {
 			timers.restore();
 		}

@@ -155,6 +155,7 @@ credentials; production keeps using private GCS objects and signed URLs.
 ## 4. Start the local agent
 
 ```bash
+QA_PUBLIC_URL="${QA_PUBLIC_URL:-http://far.tail210796.ts.net:5173}"
 cd agents
 API_BASE_URL='http://[::1]:3000' \
 JWT_SECRET=simple-humbel-dimple-local-secret \
@@ -162,7 +163,7 @@ AGENT_ENV=production \
 .venv/bin/adk web \
   --host 127.0.0.1 \
   --port 8002 \
-  --allow_origins "http://far.tail210796.ts.net:5173,http://localhost:5173,http://127.0.0.1:5173" \
+  --allow_origins "$QA_PUBLIC_URL,http://localhost:5173,http://127.0.0.1:5173" \
   --session_service_uri sqlite://./.local-state/local-qa-session.db \
   --artifact_service_uri file://$PWD/.local-state/local-qa-artifacts \
   --log_level info
@@ -175,18 +176,19 @@ the local backend.
 ## 5. Start the frontend
 
 ```bash
-VITE_API_BASE_LOCAL_URL=http://far.tail210796.ts.net:5173 \
-VITE_AGENT_API_LOCAL_URL=http://far.tail210796.ts.net:5173 \
+QA_PUBLIC_URL="${QA_PUBLIC_URL:-http://far.tail210796.ts.net:5173}"
+VITE_API_BASE_LOCAL_URL="$QA_PUBLIC_URL" \
+VITE_AGENT_API_LOCAL_URL="$QA_PUBLIC_URL" \
 DEV_TEST_LOGIN=1 \
 bun run dev -- --config vite.local.config.ts --host 0.0.0.0 --port 5173 --strictPort
 ```
 
-Open `http://far.tail210796.ts.net:5173`.
+Open `$QA_PUBLIC_URL` (default `http://far.tail210796.ts.net:5173`).
 
-For secure-context flows (agent approvals, voice recording), stop and restart
-Vite with both `VITE_API_BASE_LOCAL_URL` and `VITE_AGENT_API_LOCAL_URL` set to
-the HTTPS Tailscale proxy origin instead of the HTTP URL above, and use the
-same HTTPS origin for `QA_PUBLIC_URL` and the agent's `--allow_origins`.
+For secure-context flows (agent approvals, voice recording), set
+`QA_PUBLIC_URL` to the HTTPS Tailscale proxy origin before running the manual
+agent and frontend commands, and stop/restart any already-running Vite or agent
+processes so both pick up the new origin.
 
 ## 6. Sign in as a seeded user
 
