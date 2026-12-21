@@ -252,8 +252,10 @@
 	let quoteCurrencyValue = $state<string[]>(['INR']);
 
 	let requestSequence = 0;
+	let pageDestroyed = false;
 
 	onDestroy(() => {
+		pageDestroyed = true;
 		requestSequence += 1;
 	});
 
@@ -1520,7 +1522,7 @@
 			if (requestSequence !== origin.sequence || id !== origin.id || requestType !== origin.type) {
 				// If the same request is open again, reload it so this committed
 				// update is not hidden by a reload that started earlier.
-				if (id === origin.id && requestType === origin.type) {
+				if (!pageDestroyed && id === origin.id && requestType === origin.type) {
 					void loadRequest(origin.id, origin.type);
 				}
 				return;

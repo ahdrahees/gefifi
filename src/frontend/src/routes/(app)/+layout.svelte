@@ -21,6 +21,7 @@
 
 	const role = $derived(toRole(authState.user?.userType));
 	const path = $derived(page.url.pathname);
+	const routeId = $derived(page.params.id ?? page.params.chatId ?? page.params.sessionId ?? '');
 	const immersive = $derived(path.startsWith('/chat/') && path !== '/chat');
 
 	const requestType = $derived.by((): AgentRequestType | undefined => {
@@ -94,7 +95,7 @@
 
 	/** Give the agent the record the user is looking at. */
 	function contextForPath(pathname: string, requestTypeParam?: AgentRequestType): AgentContext {
-		const id = page.params.id ?? page.params.chatId ?? page.params.sessionId ?? '';
+		const id = routeId;
 		if (pathname.startsWith('/chat'))
 			return { surface: 'chat', entityType: 'chat', entityId: id || undefined, title: 'Chat' };
 		if (pathname === '/contracts/create')
