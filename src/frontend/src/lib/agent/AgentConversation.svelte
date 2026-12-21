@@ -266,7 +266,7 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<div bind:this={scrollEl} class="min-h-0 flex-1 overflow-y-auto">
+	<div bind:this={scrollEl} class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
 		{#if events.length > 0 || isGenerating}
 			<AgentThread {events} {artifacts} {isGenerating} />
 		{:else if isLoading}
