@@ -5,7 +5,11 @@ import { Chat, Message, User, WorkRequest, MaterialRequest } from '../interfaces
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { getSignedAudioUrl } from '../file-storage';
 import { chatFileUpload } from './shared/middleware';
-import { isStoredLastMessageCurrent, toChatLastMessage } from './shared/chat-summary';
+import {
+	isStoredLastMessageCurrent,
+	saveChatLastMessage,
+	toChatLastMessage
+} from './shared/chat-summary';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -171,11 +175,9 @@ router.post('/chat', authenticateToken, async (req: AuthenticatedRequest, res: R
 				timestamp: now
 			};
 			await chatsDB.createInSubcollection(createdChat.id, 'messages', initialMessage);
-			await chatsDB.update(createdChat.id, {
-				updatedAt: now,
-				lastMessage: toChatLastMessage(initialMessage)
-			});
-			createdChat.lastMessage = toChatLastMessage(initialMessage);
+			const lastMessage = toChatLastMessage(initialMessage);
+			await saveChatLastMessage(chatsDB, createdChat.id, lastMessage);
+			createdChat.lastMessage = lastMessage;
 		}
 		res.status(201).json(createdChat);
 	} catch (error: unknown) {
@@ -367,10 +369,7 @@ router.post(
 				})
 			};
 			const createdMessage = await chatsDB.createInSubcollection(chatId, 'messages', newMessage);
-			await chatsDB.update(chatId, {
-				updatedAt: now,
-				lastMessage: toChatLastMessage(newMessage)
-			});
+			await saveChatLastMessage(chatsDB, chatId, toChatLastMessage(newMessage));
 			res.status(201).json(createdMessage);
 		} catch (error: unknown) {
 			console.error('Error sending message:', error);
@@ -417,7 +416,7 @@ router.get(
 				const countPromise = messagesRef.count().get();
 				let messagesSnapshot: QuerySnapshot | null = null;
 
-				if (before) {
+				if (before || beforeId) {
 					if (beforeId) {
 						const cursorDoc = await messagesRef.doc(beforeId).get();
 						if (cursorDoc.exists) {
@@ -428,7 +427,7 @@ router.get(
 								.get();
 						}
 					}
-					if (!messagesSnapshot) {
+					if (!messagesSnapshot && before) {
 						messagesSnapshot = await messagesRef
 							.where('timestamp', '<', before)
 							.orderBy('timestamp', 'asc')
@@ -446,7 +445,9 @@ router.get(
 				}
 
 				const countSnapshot = await countPromise;
-				const paginatedMessages = messagesSnapshot.docs.map((doc) => doc.data() as Message);
+				const paginatedMessages = messagesSnapshot
+					? messagesSnapshot.docs.map((doc) => doc.data() as Message)
+					: [];
 				if (latest) paginatedMessages.reverse();
 				const totalCount = countSnapshot.data().count;
 
@@ -473,7 +474,11 @@ router.get(
 					messages: messagesWithSignedUrls,
 					totalCount,
 					hasMore:
-						latest || before ? totalCount > paginatedMessages.length : offset + limit < totalCount
+						before || beforeId
+							? paginatedMessages.length === limit
+							: latest
+								? totalCount > paginatedMessages.length
+								: offset + limit < totalCount
 				});
 			} catch (subcollectionError: unknown) {
 				// Handle case where messages subcollection doesn't exist yet

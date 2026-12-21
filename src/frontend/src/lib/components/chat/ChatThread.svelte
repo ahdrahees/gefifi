@@ -87,6 +87,7 @@
 	let realtimeMessagesUnsub: (() => void) | undefined;
 	let destroyed = false;
 	let inFlight = false;
+	let pendingRealtimeRefresh = false;
 	let lastRefreshAt = 0;
 	let lastSignature = '';
 	const localAudioUrls: string[] = [];
@@ -297,7 +298,12 @@
 	}
 
 	async function refreshMessages(force = false): Promise<void> {
-		if (destroyed || inFlight) return;
+		if (destroyed) return;
+		if (inFlight) {
+			// A realtime refresh must never be dropped while polling is paused.
+			if (force) pendingRealtimeRefresh = true;
+			return;
+		}
 		if (!force && Date.now() - lastRefreshAt < 900) return;
 
 		inFlight = true;
@@ -331,6 +337,10 @@
 		} finally {
 			inFlight = false;
 			lastRefreshAt = Date.now();
+			if (pendingRealtimeRefresh && !destroyed) {
+				pendingRealtimeRefresh = false;
+				void refreshMessages(true);
+			}
 		}
 	}
 
@@ -361,7 +371,7 @@
 		if (refreshTimer) clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => {
 			refreshTimer = undefined;
-			void refreshMessages(false);
+			void refreshMessages(true);
 		}, 350);
 	}
 
@@ -657,6 +667,7 @@
 
 	function teardown(): void {
 		destroyed = true;
+		pendingRealtimeRefresh = false;
 		stopPolling();
 		if (refreshTimer) clearTimeout(refreshTimer);
 		realtimeMessagesUnsub?.();

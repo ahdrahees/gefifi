@@ -1,6 +1,24 @@
+import type { FirestoreCollection } from '../../data';
 import type { Chat, Message } from '../../interfaces';
 
 export type ChatLastMessage = NonNullable<Chat['lastMessage']>;
+
+/**
+ * Persist a message preview monotonically so an out-of-order concurrent write
+ * cannot move the chat preview and updatedAt back to an older message.
+ */
+export async function saveChatLastMessage(
+	chats: Pick<FirestoreCollection<Chat>, 'updateIf'>,
+	chatId: string,
+	lastMessage: ChatLastMessage
+): Promise<boolean> {
+	const result = await chats.updateIf(
+		chatId,
+		(current) => !current.lastMessage || current.lastMessage.timestamp <= lastMessage.timestamp,
+		{ lastMessage, updatedAt: lastMessage.timestamp }
+	);
+	return result.updated;
+}
 
 /**
  * Build the compact preview stored on the parent chat document. Chat lists

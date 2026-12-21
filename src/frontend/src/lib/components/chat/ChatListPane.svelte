@@ -67,6 +67,7 @@
 
 	let destroyed = false;
 	let inFlight = false;
+	let pendingRefresh = false;
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let realtimeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -174,7 +175,10 @@
 	}
 
 	async function fetchChats(silent = false): Promise<number | null> {
-		if (inFlight) return null;
+		if (inFlight) {
+			pendingRefresh = true;
+			return null;
+		}
 		inFlight = true;
 
 		try {
@@ -206,6 +210,10 @@
 		} finally {
 			inFlight = false;
 			if (!destroyed) isLoading = false;
+			if (pendingRefresh && !destroyed) {
+				pendingRefresh = false;
+				void fetchChats(true);
+			}
 		}
 	}
 
@@ -328,6 +336,7 @@
 
 	function teardown(): void {
 		destroyed = true;
+		pendingRefresh = false;
 		stopPolling();
 		if (realtimeTimer) clearTimeout(realtimeTimer);
 		realtimeUnsub?.();

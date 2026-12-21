@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { User, WorkRequest, MaterialRequest, Chat, Message } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
-import { toChatLastMessage } from './shared/chat-summary';
+import { saveChatLastMessage, toChatLastMessage } from './shared/chat-summary';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -186,10 +186,7 @@ router.post(
 				};
 				await chatsDB.createInSubcollection(existingChat.id, 'messages', newMessage);
 				existingChat.updatedAt = now;
-				await chatsDB.update(existingChat.id, {
-					updatedAt: now,
-					lastMessage: toChatLastMessage(newMessage)
-				});
+				await saveChatLastMessage(chatsDB, existingChat.id, toChatLastMessage(newMessage));
 			}
 
 			if (workRequest) {

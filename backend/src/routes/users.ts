@@ -160,17 +160,15 @@ router.put(
 						return res.status(400).json({ message: 'A valid email address is required.' });
 					}
 					const normalizedEmail = email.toLowerCase();
-					// Current write paths store lowercase addresses. Also check the
-					// raw input for legacy records saved with different casing.
-					const emailQueries = [
-						usersDB.getCollectionRef().where('email', '==', normalizedEmail).get()
-					];
-					if (email !== normalizedEmail) {
-						emailQueries.push(usersDB.getCollectionRef().where('email', '==', email).get());
-					}
-					const emailSnapshots = await Promise.all(emailQueries);
-					const isDuplicateEmail = emailSnapshots.some((snapshot) =>
-						snapshot.docs.some((doc) => doc.id !== existingUser.id)
+					// Firestore cannot query email case-insensitively. Profile
+					// updates are rare, so keep the full comparison here to protect
+					// legacy records saved with mixed-case addresses.
+					const allUsers = await usersDB.getAll();
+					const isDuplicateEmail = allUsers.some(
+						(candidate: User) =>
+							typeof candidate.email === 'string' &&
+							candidate.email.toLowerCase() === normalizedEmail &&
+							candidate.id !== existingUser.id
 					);
 					if (isDuplicateEmail) {
 						return res

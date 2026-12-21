@@ -9,6 +9,7 @@ import {
 	uploadFile
 } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
+import { saveChatLastMessage, toChatLastMessage } from './shared/chat-summary';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
 import {
@@ -170,14 +171,11 @@ async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']
 		messageType: 'text'
 	};
 	await chatsDB.createInSubcollection(quote.chatId, 'messages', message);
-	await chatsDB.update(quote.chatId, {
-		lastMessage: {
-			id: messageId,
-			content,
-			timestamp,
-			senderId: 'system'
-		},
-		updatedAt: timestamp
+	await saveChatLastMessage(chatsDB, quote.chatId, {
+		id: messageId,
+		content,
+		timestamp,
+		senderId: 'system'
 	});
 }
 
@@ -427,15 +425,7 @@ router.post(
 					await chatsDB.createInSubcollection(relevantChat.id, 'messages', systemMessage);
 
 					// Update chat's last message
-					await chatsDB.update(relevantChat.id, {
-						lastMessage: {
-							id: systemMessageId,
-							content: systemMessage.content,
-							timestamp: systemMessageTimestamp,
-							senderId: 'system'
-						},
-						updatedAt: systemMessageTimestamp
-					});
+					await saveChatLastMessage(chatsDB, relevantChat.id, toChatLastMessage(systemMessage));
 				}
 			} catch (notificationError: unknown) {
 				console.warn(

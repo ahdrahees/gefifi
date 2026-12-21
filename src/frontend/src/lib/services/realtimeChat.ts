@@ -235,14 +235,19 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 					snapshot.docs.map(async (doc) => {
 						const data = doc.data();
 						const chatId = doc.id;
+						const updatedAt = data.updatedAt?.toDate?.()?.toISOString() || data.updatedAt;
+						const storedPreview = data.lastMessage;
+						const storedTimestamp = storedPreview
+							? storedPreview.timestamp?.toDate?.()?.toISOString() || storedPreview.timestamp
+							: undefined;
+						const storedPreviewCurrent = Boolean(
+							storedPreview &&
+								(data.lastMessageSynced === true ||
+									(typeof storedTimestamp === 'string' && storedTimestamp === updatedAt))
+						);
 
-						let lastMessage = data.lastMessage
-							? {
-									...data.lastMessage,
-									timestamp:
-										data.lastMessage.timestamp?.toDate?.()?.toISOString() ||
-										data.lastMessage.timestamp
-								}
+						let lastMessage = storedPreviewCurrent
+							? { ...storedPreview, timestamp: storedTimestamp }
 							: null;
 						if (!lastMessage) {
 							try {
@@ -277,7 +282,7 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 							workRequestId: data.workRequestId,
 							materialRequestId: data.materialRequestId,
 							createdAt: data.createdAt?.toDate?.()?.toISOString() || data.createdAt,
-							updatedAt: data.updatedAt?.toDate?.()?.toISOString() || data.updatedAt,
+							updatedAt,
 							lastMessage
 						} as Chat);
 					})
