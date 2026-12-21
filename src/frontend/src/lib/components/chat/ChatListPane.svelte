@@ -67,6 +67,9 @@
 
 	let destroyed = false;
 	let inFlight = false;
+	let pendingRefresh = false;
+	let realtimeConnected = false;
+	let reconcileFailed = false;
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let realtimeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -174,7 +177,11 @@
 	}
 
 	async function fetchChats(silent = false): Promise<number | null> {
-		if (inFlight) return null;
+		if (destroyed) return null;
+		if (inFlight) {
+			pendingRefresh = true;
+			return null;
+		}
 		inFlight = true;
 
 		try {
@@ -185,6 +192,7 @@
 			if (destroyed) return null;
 
 			rawChats = list;
+			reconcileFailed = false;
 			errorMessage = '';
 			errorStatus = null;
 
@@ -192,6 +200,7 @@
 			chatListCache.chats = [...list];
 			chatListCache.profiles = { ...profiles };
 			chatListCache.cachedAt = Date.now();
+			if (realtimeConnected) stopPolling();
 			return null;
 		} catch (error: unknown) {
 			const status = errorStatusOf(error);
@@ -201,16 +210,25 @@
 			if ((!silent && !hasRows) || status === 401) {
 				errorMessage = errorText(error, 'Could not load conversations.');
 			}
-			if (status === 401) stopPolling();
+			if (status === 401) {
+				stopPolling();
+			} else {
+				reconcileFailed = true;
+				startPolling();
+			}
 			return status;
 		} finally {
 			inFlight = false;
 			if (!destroyed) isLoading = false;
+			if (pendingRefresh && !destroyed) {
+				pendingRefresh = false;
+				void fetchChats(true);
+			}
 		}
 	}
 
 	function startPolling(): void {
-		if (pollTimer) return;
+		if (destroyed || pollTimer || errorStatus === 401) return;
 		pollTimer = setInterval(() => {
 			if (!document.hidden) void fetchChats(true);
 		}, 5000);
@@ -220,6 +238,19 @@
 		if (pollTimer) {
 			clearInterval(pollTimer);
 			pollTimer = undefined;
+		}
+	}
+
+	function handleRealtimeStatus(status: 'connected' | 'cached' | 'error'): void {
+		if (destroyed) return;
+		realtimeConnected = status === 'connected';
+		// While the realtime listener is healthy its snapshot callback drives
+		// refreshes; the 5s timer is only the fallback for cache-only/offline
+		// snapshots and failed reconciliation.
+		if (realtimeConnected) {
+			if (!reconcileFailed) stopPolling();
+		} else {
+			startPolling();
 		}
 	}
 
@@ -240,29 +271,42 @@
 			realtimeAuthUnsub = onAuthStateChanged(auth, (firebaseUser) => {
 				realtimeUnsub?.();
 				realtimeUnsub = undefined;
-				if (destroyed || !firebaseUser) return;
+				realtimeConnected = false;
+				if (destroyed) return;
+				if (!firebaseUser) {
+					startPolling();
+					return;
+				}
 
 				try {
-					realtimeUnsub = realtimeChatService.subscribeToUserChats(userId, (liveChats) => {
-						if (destroyed) return;
-						const next = { ...realtimeLast };
-						for (const live of liveChats) {
-							if (live.lastMessage) next[live.id] = live.lastMessage;
-						}
-						realtimeLast = next;
+					realtimeUnsub = realtimeChatService.subscribeToUserChats(
+						userId,
+						(liveChats) => {
+							if (destroyed) return;
+							const next = { ...realtimeLast };
+							for (const live of liveChats) {
+								if (live.lastMessage) next[live.id] = live.lastMessage;
+							}
+							realtimeLast = next;
 
-						if (realtimeTimer) clearTimeout(realtimeTimer);
-						realtimeTimer = setTimeout(() => {
-							realtimeTimer = undefined;
-							void fetchChats(true);
-						}, 500);
-					});
+							if (realtimeTimer) clearTimeout(realtimeTimer);
+							realtimeTimer = setTimeout(() => {
+								realtimeTimer = undefined;
+								void fetchChats(true);
+							}, 500);
+						},
+						{ onStatus: handleRealtimeStatus }
+					);
 				} catch (error) {
+					realtimeConnected = false;
 					console.warn('[Chat] Firebase chat list listener could not start:', error);
+					startPolling();
 				}
 			});
 		} catch (error) {
+			realtimeConnected = false;
 			console.warn('[Chat] Firebase is unavailable; using 5s polling.', error);
+			startPolling();
 		}
 	}
 
@@ -310,6 +354,9 @@
 
 	function teardown(): void {
 		destroyed = true;
+		pendingRefresh = false;
+		realtimeConnected = false;
+		reconcileFailed = false;
 		stopPolling();
 		if (realtimeTimer) clearTimeout(realtimeTimer);
 		realtimeUnsub?.();

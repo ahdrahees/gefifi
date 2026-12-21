@@ -12,7 +12,6 @@ const workRequestsDB = new FirestoreCollection<WorkRequest>('workRequests');
 
 const router = Router();
 
-
 /** Statuses an expert may discover and express interest in without an invite. */
 export const WORK_DISCOVERY_STATUSES: readonly string[] = [
 	'open',
@@ -87,10 +86,8 @@ router.get(
 		try {
 			const user = req.user as JwtPayload;
 			const { customerId } = req.query as { customerId?: string };
-			let workRequests = await workRequestsDB.getAll();
-
-			// Check and auto-expire requests
-			workRequests = await checkAndExpireWorkRequests(workRequests);
+			const collection = workRequestsDB.getCollectionRef();
+			let workRequests: WorkRequest[];
 
 			// Authorization: Users can only query their own customerId or see open requests
 			if (customerId) {
@@ -100,13 +97,37 @@ router.get(
 						.status(403)
 						.json({ message: 'Forbidden. You can only view your own work requests.' });
 				}
-				workRequests = workRequests.filter(
-					(request: WorkRequest) => request.customerId === customerId
-				);
+				const snapshot = await collection.where('customerId', '==', customerId).get();
+				workRequests = snapshot.docs.map((doc) => doc.data() as WorkRequest);
 			} else {
 				// Experts see the quoting statuses plus requests they are involved
 				// in; suppliers get read-only access to open requests; customers
 				// only their own. Keep this in sync with the detail route.
+				const queries = [
+					collection.where('customerId', '==', user.id).get(),
+					collection.where('interestedExperts', 'array-contains', user.id).get(),
+					collection.where('invitedExperts', 'array-contains', user.id).get()
+				];
+				if (user.userType === 'expert') {
+					queries.push(collection.where('status', 'in', [...WORK_DISCOVERY_STATUSES]).get());
+				} else if (user.userType === 'supplier') {
+					queries.push(collection.where('status', '==', 'open').get());
+				}
+				const snapshots = await Promise.all(queries);
+				const requestsById = new Map<string, WorkRequest>();
+				for (const snapshot of snapshots) {
+					for (const doc of snapshot.docs) {
+						const request = doc.data() as WorkRequest;
+						requestsById.set(request.id, request);
+					}
+				}
+				workRequests = [...requestsById.values()];
+			}
+
+			// Check and auto-expire requests before applying visibility, so a
+			// request that just expired leaves discovery in the same response.
+			workRequests = await checkAndExpireWorkRequests(workRequests);
+			if (!customerId) {
 				workRequests = workRequests.filter((request: WorkRequest) =>
 					canViewWorkRequest(request, user)
 				);
@@ -116,9 +137,9 @@ router.get(
 				(a: WorkRequest, b: WorkRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(
-				sortedWorkRequests.map((request) => redactWorkRequestLocation(request, user))
-			);
+			res
+				.status(200)
+				.json(sortedWorkRequests.map((request) => redactWorkRequestLocation(request, user)));
 		} catch (error: unknown) {
 			console.error('Error fetching work requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -168,9 +189,14 @@ router.post(
 				if (!approval || approval.userId !== user.id || approval.action !== 'work_request') {
 					return res.status(403).json({ message: 'Invalid approval reference.' });
 				}
-				const existing = (await workRequestsDB.getAll()).find(
-					(request) => request.approvalId === approvalId
-				);
+				const existingSnapshot = await workRequestsDB
+					.getCollectionRef()
+					.where('approvalId', '==', approvalId)
+					.limit(1)
+					.get();
+				const existing = existingSnapshot.empty
+					? undefined
+					: (existingSnapshot.docs[0].data() as WorkRequest);
 				if (existing) {
 					return res.status(200).json(existing);
 				}
@@ -422,11 +448,9 @@ router.put(
 			if (!isCustomer) {
 				const providerStatuses = ['in_progress', 'completed', 'disputed'];
 				if (!providerStatuses.includes(status)) {
-					return res
-						.status(403)
-						.json({
-							message: 'Experts can only start, complete, or dispute a contracted request.'
-						});
+					return res.status(403).json({
+						message: 'Experts can only start, complete, or dispute a contracted request.'
+					});
 				}
 				if (!(await isSelectedProvider(workRequestId, 'work', user.id))) {
 					return res

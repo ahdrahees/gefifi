@@ -170,8 +170,12 @@ router.post('/auth/verify-otp', async (req: Request, res: Response) => {
 		}
 
 		// Check if user exists in the database
-		const allUsers = await usersDB.getAll();
-		let user = allUsers.find((u: User) => u.phoneNumber === phoneNumber);
+		const userSnapshot = await usersDB
+			.getCollectionRef()
+			.where('phoneNumber', '==', phoneNumber)
+			.limit(1)
+			.get();
+		let user = userSnapshot.empty ? undefined : (userSnapshot.docs[0].data() as User);
 		let isNewUser = false;
 
 		if (!user) {

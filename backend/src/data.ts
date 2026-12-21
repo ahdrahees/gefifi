@@ -1,5 +1,5 @@
 // gefifi-2/backend/src/data.ts
-import { Firestore } from '@google-cloud/firestore';
+import { Firestore, type UpdateData } from '@google-cloud/firestore';
 import type {
 	User,
 	WorkRequest,
@@ -92,26 +92,6 @@ export class FirestoreCollection<T extends Identifiable> {
 	/** Exposed for multi-document transactions in route handlers. */
 	public getCollectionRef() {
 		return this.collection;
-	}
-
-	/**
-	 * Creates a new document in a subcollection.
-	 * @param parentDocId The ID of the parent document
-	 * @param subcollectionName The name of the subcollection
-	 * @param item The data to create. Must include a unique 'id' property.
-	 * @returns A promise that resolves to the created item.
-	 */
-	public async createInSubcollection<S extends Identifiable>(
-		parentDocId: string,
-		subcollectionName: string,
-		item: S
-	): Promise<S> {
-		if (!item.id || typeof item.id !== 'string' || item.id.trim() === '') {
-			throw new Error('Item must have a non-empty string id to be created.');
-		}
-		const docRef = this.collection.doc(parentDocId).collection(subcollectionName).doc(item.id);
-		await docRef.set(item);
-		return item;
 	}
 
 	/**
@@ -270,14 +250,23 @@ export class FirestoreCollection<T extends Identifiable> {
 		predicate: (current: T) => boolean,
 		dataToUpdate: Partial<Omit<T, 'id'>>
 	): Promise<{ updated: boolean; item: T | undefined }> {
+		// Strip id at runtime too: a spread full object can bypass TS excess
+		// property checks and Firestore update() would rewrite the document id.
+		const safeData = { ...dataToUpdate } as Partial<T> & { id?: unknown };
+		delete safeData.id;
+		if (Object.keys(safeData).length === 0) {
+			throw new Error('updateIf requires at least one field to update.');
+		}
 		const docRef = this.collection.doc(id);
 		return docRef.firestore.runTransaction(async (transaction) => {
 			const doc = await transaction.get(docRef);
 			if (!doc.exists) return { updated: false, item: undefined };
 			const current = doc.data() as T;
 			if (!predicate(current)) return { updated: false, item: current };
-			transaction.set(docRef, dataToUpdate, { merge: true });
-			return { updated: true, item: { ...current, ...dataToUpdate } as T };
+			// update() replaces top-level fields (including complete maps) rather
+			// than deep-merging nested fields like set({ merge: true }).
+			transaction.update(docRef, safeData as UpdateData<T>);
+			return { updated: true, item: { ...current, ...safeData } as T };
 		});
 	}
 

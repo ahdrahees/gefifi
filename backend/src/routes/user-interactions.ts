@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { FirestoreCollection } from '../data';
 import { User, WorkRequest, MaterialRequest, Chat, Message } from '../interfaces';
 import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
+import { createChatMessageWithPreview } from './shared/chat-summary';
 import crypto from 'crypto';
 
 // Initialize databases
@@ -126,14 +127,19 @@ router.post(
 				});
 			}
 
-			const allChats = await chatsDB.getAll();
-			let existingChat = allChats.find(
-				(chat: Chat) =>
-					chat.participants.includes(sender.id) &&
-					chat.participants.includes(targetUserId) &&
-					(!workRequestId || chat.workRequestId === workRequestId) &&
-					(!materialRequestId || chat.materialRequestId === materialRequestId)
-			);
+			const candidateChats = await chatsDB
+				.getCollectionRef()
+				.where('participants', 'array-contains', sender.id)
+				.get();
+			let existingChat = candidateChats.docs
+				.map((doc) => doc.data() as Chat)
+				.find(
+					(chat: Chat) =>
+						chat.participants.includes(sender.id) &&
+						chat.participants.includes(targetUserId) &&
+						(!workRequestId || chat.workRequestId === workRequestId) &&
+						(!materialRequestId || chat.materialRequestId === materialRequestId)
+				);
 			const hadExistingChat = Boolean(existingChat);
 
 			const now = new Date().toISOString();
@@ -178,9 +184,7 @@ router.post(
 					...(workRequestId && { ExpertRequestId: workRequestId }),
 					...(materialRequestId && { MaterialRequestId: materialRequestId })
 				};
-				await chatsDB.createInSubcollection(existingChat.id, 'messages', newMessage);
-				existingChat.updatedAt = now;
-				await chatsDB.update(existingChat.id, { updatedAt: now });
+				await createChatMessageWithPreview(chatsDB, existingChat.id, newMessage);
 			}
 
 			if (workRequest) {

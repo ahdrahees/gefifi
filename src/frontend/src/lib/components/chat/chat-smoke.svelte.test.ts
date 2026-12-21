@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Chat } from '$lib/types';
 import ChatListPane from './ChatListPane.svelte';
 import ChatMessageItem from './ChatMessageItem.svelte';
 import ChatThread from './ChatThread.svelte';
@@ -54,6 +55,25 @@ const mocks = vi.hoisted(() => {
 	return {
 		chats,
 		messages,
+		authUser: null as { uid: string } | null,
+		authCallback: null as ((user: unknown) => void) | null,
+		subscribeToMessages: vi.fn(
+			(
+				_chatId: string,
+				_callback: (messages: unknown[]) => void,
+				_limit?: number,
+				_options?: { onStatus?: (status: string) => void }
+			) =>
+				() => {}
+		),
+		subscribeToUserChats: vi.fn(
+			(
+				_userId: string,
+				_callback: (chats: Chat[]) => void,
+				_options?: { onStatus?: (status: string) => void }
+			) =>
+				() => {}
+		),
 		getUserChats: vi.fn(async () => chats),
 		getUserById: vi.fn(async (id: string) => ({
 			id,
@@ -69,11 +89,22 @@ const mocks = vi.hoisted(() => {
 			updatedAt: ''
 		})),
 		getChatById: vi.fn(async () => chats[0]),
-		getChatMessages: vi.fn(async () => ({
-			messages,
-			totalCount: messages.length,
-			hasMore: false
-		})),
+		getChatMessages: vi.fn(
+			async (
+				_chatId: string,
+				_options?: {
+					limit?: number;
+					offset?: number;
+					latest?: boolean;
+					before?: string;
+					beforeId?: string;
+				}
+			) => ({
+				messages,
+				totalCount: messages.length,
+				hasMore: false
+			})
+		),
 		sendChatMessage: vi.fn(async (_chatId: string, data: { messageId?: string }) => ({
 			id: data.messageId ?? 'sent-id',
 			senderId: 'local-customer',
@@ -139,15 +170,16 @@ vi.mock('$lib/firebase', () => ({
 
 vi.mock('firebase/auth', () => ({
 	onAuthStateChanged: (_auth: unknown, callback: (user: unknown) => void) => {
-		callback(null);
+		mocks.authCallback = callback;
+		callback(mocks.authUser);
 		return () => {};
 	}
 }));
 
 vi.mock('$lib/services/realtimeChat', () => ({
 	realtimeChatService: {
-		subscribeToMessages: vi.fn(() => () => {}),
-		subscribeToUserChats: vi.fn(() => () => {})
+		subscribeToMessages: mocks.subscribeToMessages,
+		subscribeToUserChats: mocks.subscribeToUserChats
 	}
 }));
 
@@ -157,6 +189,17 @@ vi.mock('$lib/agent/agentUi.svelte', () => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.authUser = null;
+	mocks.authCallback = null;
+	mocks.subscribeToMessages.mockImplementation(() => () => {});
+	mocks.subscribeToUserChats.mockImplementation(() => () => {});
+	mocks.getUserChats.mockImplementation(async () => mocks.chats);
+	mocks.getChatById.mockImplementation(async () => mocks.chats[0]);
+	mocks.getChatMessages.mockImplementation(async () => ({
+		messages: mocks.messages,
+		totalCount: mocks.messages.length,
+		hasMore: false
+	}));
 	Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
 		configurable: true,
 		value: vi.fn()
@@ -166,6 +209,42 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 });
+
+function capturePollingTimers() {
+	const active = new Map<number, () => void>();
+	const originalSetInterval = globalThis.setInterval;
+	const originalClearInterval = globalThis.clearInterval;
+	let nextId = 5000;
+	const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+		handler: TimerHandler,
+		timeout?: number,
+		...args: unknown[]
+	) => {
+		if (timeout === 5000 && typeof handler === 'function') {
+			const id = nextId++;
+			active.set(id, () => handler());
+			return id;
+		}
+		return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
+	}) as unknown as typeof setInterval);
+	const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
+		id?: unknown
+	) => {
+		if (typeof id === 'number' && active.delete(id)) return;
+		(originalClearInterval as (input: unknown) => void)(id);
+	}) as unknown as typeof clearInterval);
+
+	return {
+		active,
+		runAll(): void {
+			for (const callback of [...active.values()]) callback();
+		},
+		restore(): void {
+			setIntervalSpy.mockRestore();
+			clearIntervalSpy.mockRestore();
+		}
+	};
+}
 
 describe('chat redesign smoke', () => {
 	it('renders the conversation list with the other participant', async () => {
@@ -313,7 +392,7 @@ describe('chat redesign smoke', () => {
 		});
 
 		expect(screen.getByText('Bathroom waterproofing')).toBeInTheDocument();
-		expect(screen.getByText(/145,000/)).toBeInTheDocument();
+		expect(screen.getByText(/1,45,000/)).toBeInTheDocument();
 		expect(screen.getByText('Work request')).toBeInTheDocument();
 		expect(container.firstElementChild?.className).toContain('justify-start');
 	});
@@ -364,5 +443,445 @@ describe('chat redesign smoke', () => {
 			screen.getByText('Could not upload the voice message. Retry in a moment.')
 		).toBeInTheDocument();
 		expect(container.firstElementChild?.className).toContain('justify-end');
+	});
+
+	it('keeps the earliest cursor moving across equal-timestamp pages and uses page hasMore', async () => {
+		const tie = '2026-12-08T16:21:34.545Z';
+		const message = (id: string, content: string) => ({
+			id,
+			senderId: 'local-expert-2',
+			content,
+			timestamp: tie,
+			messageType: 'text' as const
+		});
+
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: [message('msg-3', 'Three'), message('msg-4', 'Four')],
+				totalCount: 4,
+				hasMore: true
+			}))
+			.mockImplementationOnce(async () => ({
+				messages: [message('msg-1', 'One'), message('msg-2', 'Two')],
+				totalCount: 4,
+				hasMore: true
+			}))
+			.mockImplementationOnce(async () => ({
+				messages: [],
+				totalCount: 4,
+				hasMore: false
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		expect(await screen.findByText('Three')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Load earlier messages/i }));
+
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+		expect(mocks.getChatMessages.mock.calls[1][1]).toMatchObject({
+			before: tie,
+			beforeId: 'msg-3'
+		});
+		expect(await screen.findByText('One')).toBeInTheDocument();
+
+		// hasMore, not totalCount minus the loaded length, keeps history available.
+		const stillAvailable = screen.getByRole('button', { name: /Load earlier messages/i });
+		await fireEvent.click(stillAvailable);
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(mocks.getChatMessages.mock.calls[2][1]).toMatchObject({
+			before: tie,
+			beforeId: 'msg-1'
+		});
+	});
+
+	it('discards an earlier-page response after the loaded window is replaced', async () => {
+		type MessagesResult = Awaited<ReturnType<typeof mocks.getChatMessages>>;
+		const message = (id: string, content: string, timestamp: string) => ({
+			id,
+			senderId: 'local-expert-2',
+			content,
+			timestamp,
+			messageType: 'text' as const
+		});
+		let resolveEarlier: ((value: MessagesResult) => void) | undefined;
+
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: [
+					message('m50', 'Fifty', '2026-12-08T16:21:34.545Z'),
+					message('m51', 'Fifty-one', '2026-12-08T16:21:34.545Z')
+				],
+				totalCount: 100,
+				hasMore: true
+			}))
+			.mockImplementationOnce(
+				() =>
+					new Promise<MessagesResult>((resolve) => {
+						resolveEarlier = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => ({
+				messages: [
+					message('m103', 'Hundred three', '2026-12-09T16:21:34.545Z'),
+					message('m104', 'Hundred four', '2026-12-09T16:21:34.545Z')
+				],
+				totalCount: 100,
+				hasMore: true
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+		expect(await screen.findByText('Fifty')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Load earlier messages/i }));
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+
+		await fireEvent(document, new Event('visibilitychange'));
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(await screen.findByText('Hundred three')).toBeInTheDocument();
+
+		resolveEarlier?.({
+			messages: [
+				message('m1', 'One', '2026-12-07T16:21:34.545Z'),
+				message('m2', 'Two', '2026-12-07T16:21:34.545Z')
+			],
+			totalCount: 100,
+			hasMore: false
+		});
+
+		expect(
+			await screen.findByRole('button', { name: /Load earlier messages/i })
+		).toBeInTheDocument();
+		expect(screen.queryByText('One')).not.toBeInTheDocument();
+		expect(screen.queryByText('Fifty')).not.toBeInTheDocument();
+		expect(screen.getByText('Hundred three')).toBeInTheDocument();
+	});
+
+	it('queues a realtime list refresh that overlaps an in-flight request', async () => {
+		type ChatsResult = Awaited<ReturnType<typeof mocks.getUserChats>>;
+		let resolveInFlight: ((chats: ChatsResult) => void) | undefined;
+		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToUserChats.mockImplementation((_userId, callback) => {
+			realtimeCallback = callback;
+			return () => {};
+		});
+		mocks.getUserChats
+			.mockImplementationOnce(async () => mocks.chats)
+			.mockImplementationOnce(
+				() =>
+					new Promise<ChatsResult>((resolve) => {
+						resolveInFlight = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => mocks.chats);
+
+		render(ChatListPane, { activeChatId: 'chat-plumbing' });
+		await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+		realtimeCallback?.(mocks.chats);
+		await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(2), {
+			timeout: 2500
+		});
+
+		realtimeCallback?.(mocks.chats);
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		expect(mocks.getUserChats).toHaveBeenCalledTimes(2);
+
+		resolveInFlight?.(mocks.chats);
+		await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(3));
+	});
+
+	it('restarts fallback polling when a realtime-triggered list refresh fails', async () => {
+		const timers = capturePollingTimers();
+		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
+		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
+		let failNext = false;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToUserChats.mockImplementation((_userId, callback, options) => {
+			realtimeCallback = callback;
+			realtimeOptions = options;
+			return () => {};
+		});
+		mocks.getUserChats.mockImplementation(async () => {
+			if (failNext) {
+				failNext = false;
+				throw new Error('temporary outage');
+			}
+			return mocks.chats;
+		});
+
+		try {
+			render(ChatListPane, { activeChatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			realtimeOptions?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+			failNext = true;
+			realtimeCallback?.(mocks.chats);
+
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(2), {
+				timeout: 2500
+			});
+			await waitFor(() => expect(timers.active.size).toBe(1));
+
+			timers.runAll();
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(3));
+			await waitFor(() => expect(timers.active.size).toBe(0));
+			expect(screen.getByText('Meera Rao')).toBeInTheDocument();
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('recovers earlier-history availability after an initial message load failure', async () => {
+		let realtimeCallback: (() => void) | undefined;
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback) => {
+			realtimeCallback = () => callback([]);
+			return () => {};
+		});
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => {
+				throw new Error('temporary outage');
+			})
+			.mockImplementationOnce(async () => ({
+				messages: [mocks.messages[0]],
+				totalCount: 2,
+				hasMore: true
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('Messages could not load')).toBeInTheDocument();
+
+		realtimeCallback?.();
+
+		expect(
+			await screen.findByRole('button', { name: /Load earlier messages/i }, { timeout: 2500 })
+		).toBeInTheDocument();
+		expect(
+			screen.getByText('I can inspect the leak tomorrow morning.', { exact: false })
+		).toBeInTheDocument();
+	});
+
+	it('keeps fallback polling after auth-loss reset of realtimeConnected', async () => {
+		const timers = capturePollingTimers();
+		try {
+			mocks.authUser = { uid: 'local-customer' };
+			mocks.subscribeToUserChats.mockImplementation(() => () => {});
+
+			render(ChatListPane, { activeChatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			const options = mocks.subscribeToUserChats.mock.calls[0][2] as {
+				onStatus?: (status: string) => void;
+			};
+			options?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+
+			mocks.authCallback?.(null);
+			await waitFor(() => expect(timers.active.size).toBe(1));
+
+			const callsBefore = mocks.getUserChats.mock.calls.length;
+			timers.runAll();
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(callsBefore + 1));
+			// Without an active listener, a successful REST refresh must keep polling.
+			expect(timers.active.size).toBe(1);
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('keeps fallback polling when realtime resubscription fails', async () => {
+		const timers = capturePollingTimers();
+		try {
+			mocks.authUser = { uid: 'local-customer' };
+			let subscribeCalls = 0;
+			mocks.subscribeToMessages.mockImplementation(() => {
+				subscribeCalls += 1;
+				if (subscribeCalls > 1) throw new Error('listener unavailable');
+				return () => {};
+			});
+
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			const options = mocks.subscribeToMessages.mock.calls[0][3] as {
+				onStatus?: (status: string) => void;
+			};
+			options?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+
+			mocks.authCallback?.({ uid: 'local-customer' });
+			await waitFor(() => expect(subscribeCalls).toBe(2));
+			expect(timers.active.size).toBe(1);
+
+			const callsBefore = mocks.getChatMessages.mock.calls.length;
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(callsBefore + 1));
+			expect(timers.active.size).toBe(1);
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('queues a realtime refresh that overlaps an in-flight message request', async () => {
+		type MessagesResult = Awaited<ReturnType<typeof mocks.getChatMessages>>;
+		let resolveInFlight: ((value: MessagesResult) => void) | undefined;
+		let realtimeCallback: (() => void) | undefined;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback) => {
+			realtimeCallback = () => callback([]);
+			return () => {};
+		});
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: mocks.messages,
+				totalCount: mocks.messages.length,
+				hasMore: false
+			}))
+			.mockImplementationOnce(
+				() =>
+					new Promise<MessagesResult>((resolve) => {
+						resolveInFlight = resolve;
+					})
+			)
+			.mockImplementationOnce(async () => ({
+				messages: [
+					...mocks.messages,
+					{
+						id: 'msg-queued',
+						senderId: 'local-customer',
+						content: 'Queued update',
+						timestamp: '2026-12-21T10:00:00.000Z',
+						messageType: 'text' as const
+					}
+				],
+				totalCount: 3,
+				hasMore: false
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+		await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('I can inspect the leak tomorrow morning.')).toBeInTheDocument();
+
+		realtimeCallback?.();
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2), {
+			timeout: 2500
+		});
+
+		realtimeCallback?.();
+		await new Promise((resolve) => setTimeout(resolve, 450));
+		expect(mocks.getChatMessages).toHaveBeenCalledTimes(2);
+
+		resolveInFlight?.({
+			messages: mocks.messages,
+			totalCount: mocks.messages.length,
+			hasMore: false
+		});
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(await screen.findByText('Queued update')).toBeInTheDocument();
+	});
+
+	it('throttles fallback polling refreshes within 900ms', async () => {
+		const timers = capturePollingTimers();
+		try {
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			expect(
+				await screen.findByText('I can inspect the leak tomorrow morning.')
+			).toBeInTheDocument();
+			await waitFor(() => expect(timers.active.size).toBe(1));
+			expect(mocks.getChatMessages).toHaveBeenCalledTimes(1);
+
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			timers.runAll();
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(mocks.getChatMessages).toHaveBeenCalledTimes(2);
+
+			await new Promise((resolve) => setTimeout(resolve, 950));
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		} finally {
+			timers.restore();
+		}
+	});
+
+	it('restarts fallback polling when a realtime-triggered thread refresh fails', async () => {
+		const timers = capturePollingTimers();
+		let realtimeCallback: (() => void) | undefined;
+		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
+		let failNext = false;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback, _limit, options) => {
+			realtimeCallback = () => callback([]);
+			realtimeOptions = options;
+			return () => {};
+		});
+		mocks.getChatMessages.mockImplementation(async () => {
+			if (failNext) {
+				failNext = false;
+				throw new Error('temporary outage');
+			}
+			return {
+				messages: mocks.messages,
+				totalCount: mocks.messages.length,
+				hasMore: false
+			};
+		});
+
+		try {
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(
+				await screen.findByText('I can inspect the leak tomorrow morning.')
+			).toBeInTheDocument();
+
+			realtimeOptions?.onStatus?.('connected');
+			expect(timers.active.size).toBe(0);
+			failNext = true;
+			realtimeCallback?.();
+
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2), {
+				timeout: 2500
+			});
+			await waitFor(() => expect(timers.active.size).toBe(1));
+			expect(await screen.findByText('Messages may be out of date')).toBeInTheDocument();
+
+			// The fallback poll respects the 900ms refresh throttle.
+			await new Promise((resolve) => setTimeout(resolve, 950));
+			timers.runAll();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+			await waitFor(() =>
+				expect(screen.queryByText('Messages may be out of date')).not.toBeInTheDocument()
+			);
+			expect(timers.active.size).toBe(0);
+		} finally {
+			timers.restore();
+		}
 	});
 });

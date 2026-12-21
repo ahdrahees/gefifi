@@ -9,6 +9,11 @@ import {
 	uploadFile
 } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
+import {
+	createChatMessageWithPreview,
+	shouldUpdateChatPreview,
+	toChatLastMessage
+} from './shared/chat-summary';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
 import {
@@ -169,16 +174,7 @@ async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']
 		timestamp,
 		messageType: 'text'
 	};
-	await chatsDB.createInSubcollection(quote.chatId, 'messages', message);
-	await chatsDB.update(quote.chatId, {
-		lastMessage: {
-			id: messageId,
-			content,
-			timestamp,
-			senderId: 'system'
-		},
-		updatedAt: timestamp
-	});
+	await createChatMessageWithPreview(chatsDB, quote.chatId, message);
 }
 
 // Helper function to validate user access to request
@@ -393,11 +389,16 @@ router.post(
 			try {
 				// Send system message for non-chat quote submissions
 				// Find chat between customer and expert/supplier to send notification
-				const allChats = await chatsDB.getAll();
-				const participantChats = allChats.filter(
-					(chat) =>
-						chat.participants.includes(request.customerId) && chat.participants.includes(userId)
-				);
+				const candidateChats = await chatsDB
+					.getCollectionRef()
+					.where('participants', 'array-contains', request.customerId)
+					.get();
+				const participantChats = candidateChats.docs
+					.map((doc) => doc.data() as Chat)
+					.filter(
+						(chat) =>
+							chat.participants.includes(request.customerId) && chat.participants.includes(userId)
+					);
 				const relevantChat =
 					participantChats.find((chat) =>
 						requestType === 'work'
@@ -407,31 +408,20 @@ router.post(
 
 				if (relevantChat) {
 					const systemMessageId = uuidv4();
+					const systemMessageTimestamp = new Date().toISOString();
 					const systemMessage: Message = {
 						id: systemMessageId,
 						senderId: 'system',
 						content: `[System] A new quote "${title}" has been submitted for "${request.title}".`,
-						timestamp: new Date().toISOString(),
+						timestamp: systemMessageTimestamp,
 						messageType: 'text',
 						// Add quoteRequestId for clickable system message
 						quoteRequestId: requestId
 					} as any;
 
-					// Save system message to chat
-					await chatsDB.createInSubcollection(relevantChat.id, 'messages', systemMessage);
-
-					// Update chat's last message
-					await chatsDB.update(relevantChat.id, {
-						lastMessage: {
-							id: systemMessageId,
-							content: systemMessage.content,
-							timestamp: systemMessage.timestamp,
-							senderId: 'system'
-						},
-						updatedAt: new Date().toISOString()
-					});
+					// Save system message and update the chat preview atomically.
+					await createChatMessageWithPreview(chatsDB, relevantChat.id, systemMessage);
 				}
-
 			} catch (notificationError: unknown) {
 				console.warn(
 					'Quote saved but the system notification failed:',
@@ -500,9 +490,12 @@ router.get(
 			}
 
 			// Get quotes for this request
-			const allQuotes = await quotesDB.getAll();
-			const quotes = allQuotes
-				.filter((quote) => quote.requestId === requestId)
+			const quotesSnapshot = await quotesDB
+				.getCollectionRef()
+				.where('requestId', '==', requestId)
+				.get();
+			const quotes = quotesSnapshot.docs
+				.map((doc) => doc.data() as Quote)
 				.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
 				.filter((quote) => {
 					// Filter quotes based on user type
@@ -516,45 +509,51 @@ router.get(
 					return false;
 				});
 
-			// Enrich quotes with user data
-			const enrichedQuotes = await Promise.all(
-				quotes.map(async (quote) => {
-					try {
-						// Get expert/supplier data
-						const expertSupplier = await usersDB.findById(quote.expertSupplierId);
-						// Get customer data
-						const customer = await usersDB.findById(quote.customerId);
+			// Enrich quotes with user data, fetching each referenced user once.
+			const userIds = [
+				...new Set(
+					quotes
+						.flatMap((quote) => [quote.expertSupplierId, quote.customerId])
+						.filter((id): id is string => typeof id === 'string' && id.length > 0)
+				)
+			];
+			const usersById = new Map<string, User>();
+			try {
+				const users = await usersDB.getByIds(userIds);
+				for (const user of users) usersById.set(user.id, user);
+			} catch (error) {
+				console.error('Error enriching quotes:', error);
+			}
 
-						return {
-							...quote,
-							expertSupplier: expertSupplier
-								? {
-										id: expertSupplier.id,
-										email: expertSupplier.email,
-										userType: expertSupplier.userType,
-										profile: expertSupplier.profile
-									}
-								: null,
-							customer: customer
-								? {
-										id: customer.id,
-										email: customer.email,
-										userType: customer.userType,
-										profile: customer.profile
-									}
-								: null,
-							request: {
-								id: request.id,
-								title: request.title,
-								status: request.status
+			const enrichedQuotes = quotes.map((quote) => {
+				const expertSupplier = usersById.get(quote.expertSupplierId);
+				const customer = usersById.get(quote.customerId);
+
+				return {
+					...quote,
+					expertSupplier: expertSupplier
+						? {
+								id: expertSupplier.id,
+								email: expertSupplier.email,
+								userType: expertSupplier.userType,
+								profile: expertSupplier.profile
 							}
-						};
-					} catch (error) {
-						console.error('Error enriching quote:', error);
-						return quote;
+						: null,
+					customer: customer
+						? {
+								id: customer.id,
+								email: customer.email,
+								userType: customer.userType,
+								profile: customer.profile
+							}
+						: null,
+					request: {
+						id: request.id,
+						title: request.title,
+						status: request.status
 					}
-				})
-			);
+				};
+			});
 
 			res.json({ quotes: enrichedQuotes });
 		} catch (error) {
@@ -1422,6 +1421,7 @@ router.post(
 					const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
 					const chatDoc = await transaction.get(chatRef);
 					if (!chatDoc.exists) return 'chat-missing';
+					const currentChat = chatDoc.data() as Chat;
 					if (!requestDoc.exists) return 'conflict';
 					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
 					if (!isQuotingStatus(requestType, currentRequest.status)) return 'conflict';
@@ -1439,15 +1439,13 @@ router.post(
 						updatedAt: new Date().toISOString()
 					});
 					transaction.create(messageRef, quoteMessage);
-					transaction.update(chatRef, {
-						lastMessage: {
-							id: messageId,
-							content: quoteMessage.content,
-							timestamp: quoteMessage.timestamp,
-							senderId: userId
-						},
-						updatedAt: quoteMessage.timestamp
-					});
+					const lastMessage = toChatLastMessage(quoteMessage);
+					if (shouldUpdateChatPreview(currentChat, lastMessage)) {
+						transaction.update(chatRef, {
+							lastMessage,
+							updatedAt: quoteMessage.timestamp
+						});
+					}
 					return 'published';
 				}
 			);

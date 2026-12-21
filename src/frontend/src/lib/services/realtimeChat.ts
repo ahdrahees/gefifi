@@ -5,6 +5,7 @@ import {
 	query,
 	orderBy,
 	limit,
+	getDocs,
 	onSnapshot,
 	startAfter,
 	where,
@@ -18,12 +19,34 @@ import { db } from '$lib/firebase';
 import type { Message, Chat } from '$lib/types';
 import { secureMessageUrls } from '$lib/services/secureUrls';
 
+export type RealtimeStatus = 'connected' | 'cached' | 'error';
+
+export function realtimeStatusForSnapshot(fromCache: boolean): RealtimeStatus {
+	return fromCache ? 'cached' : 'connected';
+}
+
+/** Cache-empty and later metadata-only snapshots carry no new rows to deliver. */
+export function shouldIgnoreSnapshot(
+	fromCache: boolean,
+	metadataOnly: boolean,
+	serverSnapshotDelivered: boolean
+): boolean {
+	// Still deliver the first live snapshot so an empty result can replace
+	// stale rows loaded earlier by REST.
+	return metadataOnly && (fromCache || serverSnapshotDelivered);
+}
+
+export interface RealtimeSubscriptionOptions {
+	onStatus?: (status: RealtimeStatus) => void;
+}
+
 export interface RealtimeChatService {
 	// Message listeners
 	subscribeToMessages(
 		chatId: string,
 		callback: (messages: Message[]) => void,
-		messageLimit?: number
+		messageLimit?: number,
+		options?: RealtimeSubscriptionOptions
 	): Unsubscribe;
 
 	loadOlderMessages(
@@ -34,7 +57,11 @@ export interface RealtimeChatService {
 	): Promise<void>;
 
 	// Chat list listeners
-	subscribeToUserChats(userId: string, callback: (chats: Chat[]) => void): Unsubscribe;
+	subscribeToUserChats(
+		userId: string,
+		callback: (chats: Chat[]) => void,
+		options?: RealtimeSubscriptionOptions
+	): Unsubscribe;
 
 	// Online presence
 	setUserOnline(userId: string): Promise<void>;
@@ -63,16 +90,27 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 	subscribeToMessages(
 		chatId: string,
 		callback: (messages: Message[]) => void,
-		messageLimit: number = 50
+		messageLimit: number = 50,
+		options?: RealtimeSubscriptionOptions
 	): Unsubscribe {
 		const messagesRef = collection(db, `chats/${chatId}/messages`);
 		const messagesQuery = query(messagesRef, orderBy('timestamp', 'desc'), limit(messageLimit));
 		let closed = false;
 		let generation = 0;
+		let serverSnapshotDelivered = false;
 
 		const unsubscribe = onSnapshot(
 			messagesQuery,
+			{ includeMetadataChanges: true },
 			async (snapshot) => {
+				const fromCache = snapshot.metadata.fromCache;
+				options?.onStatus?.(realtimeStatusForSnapshot(fromCache));
+				// Metadata-only transitions only change the connection status;
+				// the payload has not changed, so do not redo enrichment or
+				// trigger another REST reconciliation.
+				const metadataOnly = snapshot.docChanges().length === 0;
+				if (shouldIgnoreSnapshot(fromCache, metadataOnly, serverSnapshotDelivered)) return;
+				if (!fromCache) serverSnapshotDelivered = true;
 				const currentGeneration = ++generation;
 				const messages: Message[] = [];
 				snapshot.forEach((doc) => {
@@ -99,6 +137,7 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 			},
 			(error) => {
 				if (closed) return;
+				options?.onStatus?.('error');
 				console.error('[RealtimeChat] Error in message subscription:', error);
 				callback([]); // Return empty array on error
 			}
@@ -196,52 +235,75 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 	/**
 	 * Subscribe to user's chat list with real-time updates
 	 */
-	subscribeToUserChats(userId: string, callback: (chats: Chat[]) => void): Unsubscribe {
+	subscribeToUserChats(
+		userId: string,
+		callback: (chats: Chat[]) => void,
+		options?: RealtimeSubscriptionOptions
+	): Unsubscribe {
 		const chatsRef = collection(db, 'chats');
 		const userChatsQuery = query(
 			chatsRef,
 			where('participants', 'array-contains', userId),
 			orderBy('updatedAt', 'desc')
 		);
+		let serverSnapshotDelivered = false;
 
 		return onSnapshot(
 			userChatsQuery,
+			{ includeMetadataChanges: true },
 			async (snapshot) => {
+				const fromCache = snapshot.metadata.fromCache;
+				options?.onStatus?.(realtimeStatusForSnapshot(fromCache));
+				const metadataOnly = snapshot.docChanges().length === 0;
+				if (shouldIgnoreSnapshot(fromCache, metadataOnly, serverSnapshotDelivered)) return;
+				if (!fromCache) serverSnapshotDelivered = true;
 				const chats: Chat[] = [];
 
-				// Process each chat and fetch its last message
+				// Prefer the preview stored on the chat document. Older chats
+				// without one fall back to a single-message lookup.
 				await Promise.all(
 					snapshot.docs.map(async (doc) => {
 						const data = doc.data();
 						const chatId = doc.id;
+						const updatedAt = data.updatedAt?.toDate?.()?.toISOString() || data.updatedAt;
+						const storedPreview = data.lastMessage;
+						const storedTimestamp = storedPreview
+							? storedPreview.timestamp?.toDate?.()?.toISOString() || storedPreview.timestamp
+							: undefined;
+						const storedPreviewCurrent = Boolean(
+							storedPreview &&
+								(data.lastMessageSynced === true ||
+									(typeof storedTimestamp === 'string' && storedTimestamp === updatedAt))
+						);
 
-						// Fetch the last message for this chat
-						let lastMessage = null;
-						try {
-							const messagesRef = collection(db, `chats/${chatId}/messages`);
-							const lastMessageQuery = query(messagesRef, orderBy('timestamp', 'desc'), limit(1));
+						let lastMessage = storedPreviewCurrent
+							? { ...storedPreview, timestamp: storedTimestamp }
+							: null;
+						if (!lastMessage) {
+							try {
+								const messagesRef = collection(db, `chats/${chatId}/messages`);
+								const lastMessageQuery = query(messagesRef, orderBy('timestamp', 'desc'), limit(1));
+								const messageSnapshot = await getDocs(lastMessageQuery);
 
-							const { getDocs } = await import('firebase/firestore');
-							const messageSnapshot = await getDocs(lastMessageQuery);
-
-							if (!messageSnapshot.empty) {
-								const messageDoc = messageSnapshot.docs[0];
-								const messageData = messageDoc.data();
-								lastMessage = {
-									id: messageDoc.id,
-									content: messageData.content || '',
-									timestamp:
-										messageData.timestamp?.toDate?.()?.toISOString() || messageData.timestamp,
-									senderId: messageData.senderId,
-									audioType: messageData.audioType,
-									images: messageData.images
-								};
+								if (!messageSnapshot.empty) {
+									const messageDoc = messageSnapshot.docs[0];
+									const messageData = messageDoc.data();
+									lastMessage = {
+										id: messageDoc.id,
+										content: messageData.content || '',
+										timestamp:
+											messageData.timestamp?.toDate?.()?.toISOString() || messageData.timestamp,
+										senderId: messageData.senderId,
+										audioType: messageData.audioType,
+										images: messageData.images
+									};
+								}
+							} catch (error) {
+								console.error(
+									`[RealtimeChat] Error fetching last message for chat ${chatId}:`,
+									error
+								);
 							}
-						} catch (error) {
-							console.error(
-								`[RealtimeChat] Error fetching last message for chat ${chatId}:`,
-								error
-							);
 						}
 
 						chats.push({
@@ -250,7 +312,7 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 							workRequestId: data.workRequestId,
 							materialRequestId: data.materialRequestId,
 							createdAt: data.createdAt?.toDate?.()?.toISOString() || data.createdAt,
-							updatedAt: data.updatedAt?.toDate?.()?.toISOString() || data.updatedAt,
+							updatedAt,
 							lastMessage
 						} as Chat);
 					})
@@ -262,6 +324,7 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 				callback(chats);
 			},
 			(error) => {
+				options?.onStatus?.('error');
 				console.error('[RealtimeChat] Error in chats subscription:', error);
 				callback([]);
 			}

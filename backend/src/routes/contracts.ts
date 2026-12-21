@@ -87,11 +87,17 @@ export function validateContractTerms(body: {
 router.get('/contracts', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
 	try {
 		const user = req.user as JwtPayload;
-		const allContracts = await contractsDB.getAll();
-		const userContracts = allContracts.filter(
-			(contract: Contract) =>
-				contract.customerId === user.id || contract.expertSupplierId === user.id
-		);
+		const contractsRef = contractsDB.getCollectionRef();
+		const [customerContracts, providerContracts] = await Promise.all([
+			contractsRef.where('customerId', '==', user.id).get(),
+			contractsRef.where('expertSupplierId', '==', user.id).get()
+		]);
+		const contractsById = new Map<string, Contract>();
+		for (const doc of [...customerContracts.docs, ...providerContracts.docs]) {
+			const contract = doc.data() as Contract;
+			contractsById.set(contract.id, contract);
+		}
+		const userContracts = [...contractsById.values()];
 		userContracts.sort(
 			(a: Contract, b: Contract) =>
 				new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -202,9 +208,14 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 			if (!approval || approval.userId !== initiator.id || approval.action !== 'contract') {
 				return res.status(403).json({ message: 'Invalid approval reference.' });
 			}
-			const existing = (await contractsDB.getAll()).find(
-				(contract) => contract.approvalId === approvalId
-			);
+			const existingSnapshot = await contractsDB
+				.getCollectionRef()
+				.where('approvalId', '==', approvalId)
+				.limit(1)
+				.get();
+			const existing = existingSnapshot.empty
+				? undefined
+				: (existingSnapshot.docs[0].data() as Contract);
 			if (existing) {
 				return res.status(200).json(existing);
 			}
@@ -318,12 +329,18 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 		// A rejected/interested provider must not be able to draft a competing
 		// contract and block the accepted provider.
 		if (requestData.status === 'contracted') {
-			const acceptedQuote = (await quotesDB.getAll()).find(
-				(quote) =>
-					quote.requestId === requestId &&
-					quote.requestType === requestType &&
-					quote.status === 'accepted'
-			);
+			const acceptedQuotesSnapshot = await quotesDB
+				.getCollectionRef()
+				.where('requestId', '==', requestId)
+				.get();
+			const acceptedQuote = acceptedQuotesSnapshot.docs
+				.map((doc) => doc.data() as Quote)
+				.find(
+					(quote) =>
+						quote.requestId === requestId &&
+						quote.requestType === requestType &&
+						quote.status === 'accepted'
+				);
 			if (acceptedQuote && acceptedQuote.expertSupplierId !== expertSupplierId) {
 				return res.status(403).json({
 					message:
@@ -453,9 +470,7 @@ router.post('/contracts', authenticateToken, async (req: AuthenticatedRequest, r
 						? contractsRef.where('workRequestId', '==', requestId)
 						: contractsRef.where('materialRequestId', '==', requestId)
 				);
-				const allContracts = requestContractsSnapshot.docs.map(
-					(doc) => doc.data() as Contract
-				);
+				const allContracts = requestContractsSnapshot.docs.map((doc) => doc.data() as Contract);
 				const activeContract = allContracts.find(
 					(contract) => !['cancelled', 'terminated'].includes(contract.status)
 				);

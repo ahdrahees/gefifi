@@ -12,7 +12,6 @@ const materialRequestsDB = new FirestoreCollection<MaterialRequest>('materialReq
 
 const router = Router();
 
-
 /**
  * Quantities are free-form strings with units ("5 bags", "500 ft"). Validate
  * the leading positive number without discarding the unit.
@@ -102,10 +101,8 @@ router.get(
 		try {
 			const user = req.user as JwtPayload;
 			const { customerId } = req.query as { customerId?: string };
-			let materialRequests = await materialRequestsDB.getAll();
-
-			// Auto-expire requests before returning
-			materialRequests = await checkAndExpireMaterialRequests(materialRequests);
+			const collection = materialRequestsDB.getCollectionRef();
+			let materialRequests: MaterialRequest[];
 
 			// Authorization: Users can only query their own customerId or see open requests
 			if (customerId) {
@@ -115,13 +112,37 @@ router.get(
 						.status(403)
 						.json({ message: 'Forbidden. You can only view your own material requests.' });
 				}
-				materialRequests = materialRequests.filter(
-					(request: MaterialRequest) => request.customerId === customerId
-				);
+				const snapshot = await collection.where('customerId', '==', customerId).get();
+				materialRequests = snapshot.docs.map((doc) => doc.data() as MaterialRequest);
 			} else {
 				// Suppliers see the quoting statuses plus requests they are
 				// involved in; experts get read-only access to open requests;
 				// customers only their own. Keep this in sync with the detail route.
+				const queries = [
+					collection.where('customerId', '==', user.id).get(),
+					collection.where('interestedSuppliers', 'array-contains', user.id).get(),
+					collection.where('invitedSuppliers', 'array-contains', user.id).get()
+				];
+				if (user.userType === 'supplier') {
+					queries.push(collection.where('status', 'in', [...MATERIAL_DISCOVERY_STATUSES]).get());
+				} else if (user.userType === 'expert') {
+					queries.push(collection.where('status', '==', 'open').get());
+				}
+				const snapshots = await Promise.all(queries);
+				const requestsById = new Map<string, MaterialRequest>();
+				for (const snapshot of snapshots) {
+					for (const doc of snapshot.docs) {
+						const request = doc.data() as MaterialRequest;
+						requestsById.set(request.id, request);
+					}
+				}
+				materialRequests = [...requestsById.values()];
+			}
+
+			// Auto-expire requests before applying visibility, so a request that
+			// just expired leaves discovery in the same response.
+			materialRequests = await checkAndExpireMaterialRequests(materialRequests);
+			if (!customerId) {
 				materialRequests = materialRequests.filter((request: MaterialRequest) =>
 					canViewMaterialRequest(request, user)
 				);
@@ -131,9 +152,11 @@ router.get(
 				(a: MaterialRequest, b: MaterialRequest) =>
 					new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 			);
-			res.status(200).json(
-				sortedMaterialRequests.map((request) => redactMaterialRequestLocation(request, user))
-			);
+			res
+				.status(200)
+				.json(
+					sortedMaterialRequests.map((request) => redactMaterialRequestLocation(request, user))
+				);
 		} catch (error: unknown) {
 			console.error('Error fetching material requests:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -205,9 +228,14 @@ router.post(
 				if (!approval || approval.userId !== user.id || approval.action !== 'material_request') {
 					return res.status(403).json({ message: 'Invalid approval reference.' });
 				}
-				const existing = (await materialRequestsDB.getAll()).find(
-					(request) => request.approvalId === approvalId
-				);
+				const existingSnapshot = await materialRequestsDB
+					.getCollectionRef()
+					.where('approvalId', '==', approvalId)
+					.limit(1)
+					.get();
+				const existing = existingSnapshot.empty
+					? undefined
+					: (existingSnapshot.docs[0].data() as MaterialRequest);
 				if (existing) {
 					return res.status(200).json(existing);
 				}
@@ -460,9 +488,9 @@ router.put(
 			if (!isCustomer) {
 				const supplierStatuses = ['contracted', 'completed', 'cancelled'];
 				if (!supplierStatuses.includes(status)) {
-					return res
-						.status(403)
-						.json({ message: 'Suppliers can only accept, complete, or cancel a contracted order.' });
+					return res.status(403).json({
+						message: 'Suppliers can only accept, complete, or cancel a contracted order.'
+					});
 				}
 				if (!(await isSelectedProvider(materialRequestId, 'material', user.id))) {
 					return res

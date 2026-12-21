@@ -150,7 +150,11 @@ export interface Chat extends Identifiable {
 		content: string;
 		timestamp: string;
 		senderId: string;
+		images?: string[];
+		audioType?: 'voice';
 	};
+	/** Set when a legacy preview was backfilled from the latest message. */
+	lastMessageSynced?: boolean;
 }
 
 /**

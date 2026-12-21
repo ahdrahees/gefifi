@@ -535,11 +535,20 @@ const apiClient = {
 	},
 	getChatMessages: (
 		chatId: string,
-		options?: { limit?: number; offset?: number }
+		options?: {
+			limit?: number;
+			offset?: number;
+			latest?: boolean;
+			before?: string;
+			beforeId?: string;
+		}
 	): Promise<MessagesResponse> => {
 		const params = new URLSearchParams();
 		if (options?.limit !== undefined) params.set('limit', String(options.limit));
 		if (options?.offset !== undefined) params.set('offset', String(options.offset));
+		if (options?.latest) params.set('latest', 'true');
+		if (options?.before) params.set('before', options.before);
+		if (options?.beforeId) params.set('beforeId', options.beforeId);
 		const queryString = params.toString();
 		const suffix = queryString ? `?${queryString}` : '';
 		return request<MessagesResponse>(`/chat/${chatId}/messages${suffix}`, 'GET', undefined, true);

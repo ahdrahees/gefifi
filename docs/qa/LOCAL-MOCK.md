@@ -6,14 +6,14 @@ production Firestore data.
 
 ## Topology
 
-| Service            | Local address                   |
-| ------------------ | ------------------------------- |
-| Firestore emulator | `127.0.0.1:8080`                |
-| Storage emulator   | `127.0.0.1:9199`                |
-| Express backend    | `[::1]:3000`                    |
-| ADK agent          | `127.0.0.1:8002`                |
-| Vite frontend      | `0.0.0.0:5173`                  |
-| Browser QA origin  | `https://<qa-host>:8444` → Vite |
+| Service            | Local address                              |
+| ------------------ | ------------------------------------------ |
+| Firestore emulator | `127.0.0.1:8080`                           |
+| Storage emulator   | `127.0.0.1:9199`                           |
+| Express backend    | `[::1]:3000`                               |
+| ADK agent          | `127.0.0.1:8002`                           |
+| Vite frontend      | `0.0.0.0:5173`                             |
+| Browser QA origin  | `http://far.tail210796.ts.net:5173` → Vite |
 
 `vite.local.config.ts` defaults to the local backend and agent:
 
@@ -40,10 +40,17 @@ bash scripts/run-local-dev.sh --stop     # stops only services it started
 
 Logs and PID files live in `.tmp/local-dev/`. The script skips anything already
 running, so it is safe to re-run. It starts Vite with `DEV_TEST_LOGIN=1` and
-uses `QA_PUBLIC_URL` (default `https://remotestar.tail210796.ts.net:8444`) for
+uses `QA_PUBLIC_URL` (default `http://far.tail210796.ts.net:5173`) for
 the public/tunnel URLs. It always starts the emulators with
 `--export-on-exit=.tmp/firebase-export`, so mock data survives restarts
 (`--stop` lets the emulators shut down cleanly and export).
+
+> The direct HTTP Tailscale origin is convenient on the tailnet but is not a
+> browser secure context. Agent approval confirmation and voice recording
+> need HTTPS APIs; for those flows, stop the script-managed stack
+> (`bash scripts/run-local-dev.sh --stop`) and restart with `QA_PUBLIC_URL`
+> set to the HTTPS Tailscale proxy origin so Vite and the agent use matching
+> origins.
 
 Requirements: `bun`, Python ADK venv (`agents/.venv`), and a JRE/JDK for the
 Firestore and Storage emulators (`java` on PATH). If Java is missing the script
@@ -148,6 +155,7 @@ credentials; production keeps using private GCS objects and signed URLs.
 ## 4. Start the local agent
 
 ```bash
+QA_PUBLIC_URL="${QA_PUBLIC_URL:-http://far.tail210796.ts.net:5173}"
 cd agents
 API_BASE_URL='http://[::1]:3000' \
 JWT_SECRET=simple-humbel-dimple-local-secret \
@@ -155,7 +163,7 @@ AGENT_ENV=production \
 .venv/bin/adk web \
   --host 127.0.0.1 \
   --port 8002 \
-  --allow_origins "https://<qa-host>:8444,http://localhost:5173,http://127.0.0.1:5173" \
+  --allow_origins "$QA_PUBLIC_URL,http://localhost:5173,http://127.0.0.1:5173" \
   --session_service_uri sqlite://./.local-state/local-qa-session.db \
   --artifact_service_uri file://$PWD/.local-state/local-qa-artifacts \
   --log_level info
@@ -168,13 +176,19 @@ the local backend.
 ## 5. Start the frontend
 
 ```bash
-VITE_API_BASE_LOCAL_URL=https://<qa-host>:8444 \
-VITE_AGENT_API_LOCAL_URL=https://<qa-host>:8444 \
+QA_PUBLIC_URL="${QA_PUBLIC_URL:-http://far.tail210796.ts.net:5173}"
+VITE_API_BASE_LOCAL_URL="$QA_PUBLIC_URL" \
+VITE_AGENT_API_LOCAL_URL="$QA_PUBLIC_URL" \
 DEV_TEST_LOGIN=1 \
 bun run dev -- --config vite.local.config.ts --host 0.0.0.0 --port 5173 --strictPort
 ```
 
-If the 8444 proxy points at 5173, open `https://<qa-host>:8444`.
+Open `$QA_PUBLIC_URL` (default `http://far.tail210796.ts.net:5173`).
+
+For secure-context flows (agent approvals, voice recording), set
+`QA_PUBLIC_URL` to the HTTPS Tailscale proxy origin before running the manual
+agent and frontend commands, and stop/restart any already-running Vite or agent
+processes so both pick up the new origin.
 
 ## 6. Sign in as a seeded user
 

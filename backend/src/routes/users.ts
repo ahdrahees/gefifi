@@ -14,9 +14,13 @@ const router = Router();
 // --- User List Endpoints ---
 router.get('/users/experts', authenticateToken, async (_req: Request, res: Response) => {
 	try {
-		const allUsers = await usersDB.getAll();
-		const experts = allUsers
-			.filter((user: User) => user.userType === 'expert' && user.isActive)
+		const expertsSnapshot = await usersDB
+			.getCollectionRef()
+			.where('userType', '==', 'expert')
+			.get();
+		const experts = expertsSnapshot.docs
+			.map((doc) => doc.data() as User)
+			.filter((user: User) => user.isActive)
 			.map((expert: User) => {
 				// eslint-disable-next-line @typescript-eslint/no-unused-vars
 				const { password, ...expertData } = expert;
@@ -32,9 +36,13 @@ router.get('/users/experts', authenticateToken, async (_req: Request, res: Respo
 
 router.get('/users/suppliers', authenticateToken, async (_req: Request, res: Response) => {
 	try {
-		const allUsers = await usersDB.getAll();
-		const suppliers = allUsers
-			.filter((user: User) => user.userType === 'supplier' && user.isActive)
+		const suppliersSnapshot = await usersDB
+			.getCollectionRef()
+			.where('userType', '==', 'supplier')
+			.get();
+		const suppliers = suppliersSnapshot.docs
+			.map((doc) => doc.data() as User)
+			.filter((user: User) => user.isActive)
 			.map((supplier: User) => {
 				// eslint-disable-next-line @typescript-eslint/no-unused-vars
 				const { password, ...supplierData } = supplier;
@@ -113,7 +121,6 @@ router.put(
 				return res.status(404).json({ message: 'User not found.' });
 			}
 
-			const allUsers = await usersDB.getAll();
 			const PHONE_REGEX = /^\+[1-9]\d{1,14}$/;
 			const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -127,9 +134,11 @@ router.put(
 							.status(400)
 							.json({ message: 'A valid E.164 phone number is required (e.g. +919999999999).' });
 					}
-					const isDuplicatePhone = allUsers.some(
-						(u: User) => u.phoneNumber === phoneNumber && u.id !== existingUser.id
-					);
+					const phoneSnapshot = await usersDB
+						.getCollectionRef()
+						.where('phoneNumber', '==', phoneNumber)
+						.get();
+					const isDuplicatePhone = phoneSnapshot.docs.some((doc) => doc.id !== existingUser.id);
 					if (isDuplicatePhone) {
 						return res
 							.status(409)
@@ -150,16 +159,23 @@ router.put(
 					if (!EMAIL_REGEX.test(email)) {
 						return res.status(400).json({ message: 'A valid email address is required.' });
 					}
+					const normalizedEmail = email.toLowerCase();
+					// Firestore cannot query email case-insensitively. Profile
+					// updates are rare, so keep the full comparison here to protect
+					// legacy records saved with mixed-case addresses.
+					const allUsers = await usersDB.getAll();
 					const isDuplicateEmail = allUsers.some(
-						(u: User) =>
-							u.email && u.email.toLowerCase() === email.toLowerCase() && u.id !== existingUser.id
+						(candidate: User) =>
+							typeof candidate.email === 'string' &&
+							candidate.email.toLowerCase() === normalizedEmail &&
+							candidate.id !== existingUser.id
 					);
 					if (isDuplicateEmail) {
 						return res
 							.status(409)
 							.json({ message: 'This email address is already linked to another account.' });
 					}
-					updatedTopLevelFields.email = email.toLowerCase();
+					updatedTopLevelFields.email = normalizedEmail;
 				} else {
 					updatedTopLevelFields.email = undefined;
 				}

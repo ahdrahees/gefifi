@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { FirestoreCollection } from '../../data';
 import { Chat, Message } from '../../interfaces';
+import { createChatMessageWithPreview } from './chat-summary';
 
 const chatsDB = new FirestoreCollection<Chat>('chats');
 
@@ -18,13 +19,18 @@ export async function sendSystemMessage(
 	}
 ) {
 	try {
-		const allChats = await chatsDB.getAll();
-		const participantChats = allChats.filter(
-			(chat: Chat) =>
-				chat.participants.length === 2 &&
-				chat.participants.includes(participant1Id) &&
-				chat.participants.includes(participant2Id)
-		);
+		const candidateChats = await chatsDB
+			.getCollectionRef()
+			.where('participants', 'array-contains', participant1Id)
+			.get();
+		const participantChats = candidateChats.docs
+			.map((doc) => doc.data() as Chat)
+			.filter(
+				(chat: Chat) =>
+					chat.participants.length === 2 &&
+					chat.participants.includes(participant1Id) &&
+					chat.participants.includes(participant2Id)
+			);
 		// Prefer the conversation attached to this specific request. Multiple
 		// chats can exist between the same two people.
 		const requestChat = participantChats.find(
@@ -47,8 +53,7 @@ export async function sendSystemMessage(
 				timestamp: now,
 				...definedEntityIds // Firestore rejects undefined field values
 			};
-			await chatsDB.createInSubcollection(relevantChat.id, 'messages', notificationMessage);
-			await chatsDB.update(relevantChat.id, { updatedAt: now });
+			await createChatMessageWithPreview(chatsDB, relevantChat.id, notificationMessage);
 			console.log(`[System Message] Sent notification to chat ${relevantChat.id}`);
 		} else {
 			console.warn(
