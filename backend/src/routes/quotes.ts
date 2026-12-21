@@ -9,7 +9,7 @@ import {
 	uploadFile
 } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
-import { saveChatLastMessage, toChatLastMessage } from './shared/chat-summary';
+import { createChatMessageWithPreview, shouldUpdateChatPreview } from './shared/chat-summary';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
 import {
@@ -170,13 +170,7 @@ async function sendQuoteStatusNotification(quote: Quote, status: Quote['status']
 		timestamp,
 		messageType: 'text'
 	};
-	await chatsDB.createInSubcollection(quote.chatId, 'messages', message);
-	await saveChatLastMessage(chatsDB, quote.chatId, {
-		id: messageId,
-		content,
-		timestamp,
-		senderId: 'system'
-	});
+	await createChatMessageWithPreview(chatsDB, quote.chatId, message);
 }
 
 // Helper function to validate user access to request
@@ -421,11 +415,8 @@ router.post(
 						quoteRequestId: requestId
 					} as any;
 
-					// Save system message to chat
-					await chatsDB.createInSubcollection(relevantChat.id, 'messages', systemMessage);
-
-					// Update chat's last message
-					await saveChatLastMessage(chatsDB, relevantChat.id, toChatLastMessage(systemMessage));
+					// Save system message and update the chat preview atomically.
+					await createChatMessageWithPreview(chatsDB, relevantChat.id, systemMessage);
 				}
 			} catch (notificationError: unknown) {
 				console.warn(
@@ -1426,6 +1417,7 @@ router.post(
 					const requestDoc = await transaction.get(requestRef.getDocumentRef(requestId));
 					const chatDoc = await transaction.get(chatRef);
 					if (!chatDoc.exists) return 'chat-missing';
+					const currentChat = chatDoc.data() as Chat;
 					if (!requestDoc.exists) return 'conflict';
 					const currentRequest = requestDoc.data() as WorkRequest | MaterialRequest;
 					if (!isQuotingStatus(requestType, currentRequest.status)) return 'conflict';
@@ -1443,15 +1435,18 @@ router.post(
 						updatedAt: new Date().toISOString()
 					});
 					transaction.create(messageRef, quoteMessage);
-					transaction.update(chatRef, {
-						lastMessage: {
-							id: messageId,
-							content: quoteMessage.content,
-							timestamp: quoteMessage.timestamp,
-							senderId: userId
-						},
-						updatedAt: quoteMessage.timestamp
-					});
+					const lastMessage = {
+						id: messageId,
+						content: quoteMessage.content,
+						timestamp: quoteMessage.timestamp,
+						senderId: userId
+					};
+					if (shouldUpdateChatPreview(currentChat, lastMessage)) {
+						transaction.update(chatRef, {
+							lastMessage,
+							updatedAt: quoteMessage.timestamp
+						});
+					}
 					return 'published';
 				}
 			);

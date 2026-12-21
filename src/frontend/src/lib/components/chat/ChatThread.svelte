@@ -77,7 +77,7 @@
 	let messagesError = $state('');
 	let messagesErrorStatus = $state<number | null>(null);
 	let messageTotal = $state(0);
-	let messageOffset = $state(0);
+	let hasEarlierMessages = $state(false);
 	let isAtBottom = $state(true);
 	let messagesEl: HTMLDivElement | undefined = $state();
 
@@ -89,6 +89,8 @@
 	let inFlight = false;
 	let pendingRealtimeRefresh = false;
 	let lastRefreshAt = 0;
+	let realtimeConnected = false;
+	let reconcileFailed = false;
 	let lastSignature = '';
 	const localAudioUrls: string[] = [];
 
@@ -131,9 +133,7 @@
 			.filter((entry) => !serverIds.has(entry.message.id))
 			.map((entry) => entry.message);
 
-		return [...serverMessages, ...pendingMessages].sort(
-			(a, b) => timeOf(a.timestamp) - timeOf(b.timestamp)
-		);
+		return [...serverMessages, ...pendingMessages].sort(compareMessageOrder);
 	});
 
 	type TimelineItem =
@@ -161,32 +161,36 @@
 		return Number.isNaN(time) ? 0 : time;
 	}
 
+	function compareMessageOrder(
+		a: Pick<Message, 'id' | 'timestamp'>,
+		b: Pick<Message, 'id' | 'timestamp'>
+	): number {
+		const delta = timeOf(a.timestamp) - timeOf(b.timestamp);
+		if (delta !== 0) return delta;
+		if (a.id === b.id) return 0;
+		return a.id < b.id ? -1 : 1;
+	}
+
 	function sortMessages(value: Message[]): Message[] {
-		return [...value].sort((a, b) => timeOf(a.timestamp) - timeOf(b.timestamp));
+		return [...value].sort(compareMessageOrder);
 	}
 
 	/**
 	 * The API paginates oldest-first, so a plain GET returns the first page of a
-	 * long thread. Always reconcile against the newest window; `messageOffset`
-	 * separately tracks how far back the user has loaded.
+	 * long thread. Always reconcile against the newest window; the server's
+	 * per-page hasMore flag tracks earlier history separately.
 	 */
-	async function fetchMessageWindow(resetOffset: boolean): Promise<MessagesResponse> {
+	async function fetchMessageWindow(): Promise<MessagesResponse> {
 		const response = await apiClient.getChatMessages(chatId, {
 			limit: MESSAGE_WINDOW,
 			latest: true
 		});
-
-		const newestOffset = Math.max(0, response.totalCount - MESSAGE_WINDOW);
-		const previousOffset = messageOffset;
 		messageTotal = response.totalCount;
-		if (resetOffset || previousOffset >= newestOffset) {
-			messageOffset = newestOffset;
-		}
 		return response;
 	}
 
 	async function loadEarlierMessages(): Promise<void> {
-		if (loadingEarlier || messageOffset <= 0) return;
+		if (loadingEarlier || !hasEarlierMessages) return;
 
 		loadingEarlier = true;
 		const element = messagesEl;
@@ -196,9 +200,8 @@
 		try {
 			const oldestLoaded = serverMessages[0];
 			if (!oldestLoaded) return;
-			const limit = Math.min(MESSAGE_WINDOW, messageOffset);
 			const response = await apiClient.getChatMessages(chatId, {
-				limit,
+				limit: MESSAGE_WINDOW,
 				before: oldestLoaded.timestamp,
 				beforeId: oldestLoaded.id
 			});
@@ -206,12 +209,12 @@
 			if (destroyed) return;
 
 			const earlier = response.messages ?? [];
-			const combined = new Map(serverMessages.map((message) => [message.id, message]));
-			for (const message of earlier) combined.set(message.id, message);
-			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
-			messageOffset =
-				earlier.length === 0 ? 0 : Math.max(0, response.totalCount - serverMessages.length);
-			messageTotal = response.totalCount;
+			if (earlier.length > 0) {
+				const combined = new Map(serverMessages.map((message) => [message.id, message]));
+				for (const message of earlier) combined.set(message.id, message);
+				serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
+			}
+			hasEarlierMessages = earlier.length > 0 && response.hasMore;
 			messagesError = '';
 			messagesErrorStatus = null;
 
@@ -249,12 +252,13 @@
 		loadStatus = null;
 		messagesError = '';
 		messagesErrorStatus = null;
-		messageOffset = 0;
+		hasEarlierMessages = false;
 		messageTotal = 0;
+		reconcileFailed = false;
 
 		const [chatResult, messagesResult] = await Promise.allSettled([
 			apiClient.getChatById(chatId),
-			fetchMessageWindow(true)
+			fetchMessageWindow()
 		]);
 
 		if (destroyed) return;
@@ -269,7 +273,11 @@
 
 		if (messagesResult.status === 'fulfilled') {
 			serverMessages = sortMessages(messagesResult.value.messages ?? []);
+			hasEarlierMessages = serverMessages.length > 0 && Boolean(messagesResult.value.hasMore);
 		} else {
+			serverMessages = [];
+			hasEarlierMessages = false;
+			reconcileFailed = true;
 			messagesError = errorText(messagesResult.reason, 'Could not load messages.');
 			messagesErrorStatus = errorStatusOf(messagesResult.reason);
 		}
@@ -308,13 +316,25 @@
 
 		inFlight = true;
 		try {
-			const response = await fetchMessageWindow(false);
+			const response = await fetchMessageWindow();
 			if (destroyed) return;
 
 			const next = sortMessages(response.messages ?? []);
-			const combined = new Map(serverMessages.map((message) => [message.id, message]));
+			const previousLatest = serverMessages[serverMessages.length - 1];
+			const windowOldest = next[0];
+			const missedWindow = Boolean(
+				previousLatest && windowOldest && compareMessageOrder(previousLatest, windowOldest) < 0
+			);
+			const combined = new Map<string, Message>();
+			if (!missedWindow) {
+				for (const message of serverMessages) combined.set(message.id, message);
+			}
 			for (const message of next) combined.set(message.id, message);
 			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
+			if (serverMessages.length === 0 || missedWindow) {
+				hasEarlierMessages = next.length > 0 && response.hasMore;
+			}
+			reconcileFailed = false;
 			messagesError = '';
 			messagesErrorStatus = null;
 
@@ -327,12 +347,18 @@
 				}
 			}
 			pending = pending.filter((entry) => !serverIds.has(entry.message.id));
+			if (realtimeConnected) stopPolling();
 		} catch (error: unknown) {
 			const status = errorStatusOf(error);
 			if (status === 401) {
 				messagesError = errorText(error, 'Your session expired.');
 				messagesErrorStatus = status;
 				stopPolling();
+			} else {
+				reconcileFailed = true;
+				messagesError = errorText(error, 'Could not refresh messages.');
+				messagesErrorStatus = status;
+				startPolling();
 			}
 		} finally {
 			inFlight = false;
@@ -345,7 +371,7 @@
 	}
 
 	function startPolling(): void {
-		if (pollTimer || messagesErrorStatus === 401) return;
+		if (destroyed || pollTimer || messagesErrorStatus === 401) return;
 		pollTimer = setInterval(() => {
 			if (!document.hidden) void refreshMessages(false);
 		}, 5000);
@@ -358,12 +384,16 @@
 		}
 	}
 
-	function handleRealtimeStatus(status: 'connected' | 'error'): void {
+	function handleRealtimeStatus(status: 'connected' | 'cached' | 'error'): void {
 		if (destroyed) return;
+		realtimeConnected = status === 'connected';
 		// The listener refreshes through scheduleRealtimeRefresh; the 5s timer
-		// is only the fallback when Firestore auth/listener is unavailable.
-		if (status === 'connected') stopPolling();
-		else startPolling();
+		// is only the fallback while Firestore is unavailable or cache-only.
+		if (realtimeConnected) {
+			if (!reconcileFailed) stopPolling();
+		} else {
+			startPolling();
+		}
 	}
 
 	function scheduleRealtimeRefresh(): void {
@@ -668,6 +698,8 @@
 	function teardown(): void {
 		destroyed = true;
 		pendingRealtimeRefresh = false;
+		realtimeConnected = false;
+		reconcileFailed = false;
 		stopPolling();
 		if (refreshTimer) clearTimeout(refreshTimer);
 		realtimeMessagesUnsub?.();
@@ -900,7 +932,7 @@
 						</Empty>
 					</div>
 				{:else}
-					{#if messageOffset > 0}
+					{#if hasEarlierMessages && serverMessages.length > 0}
 						<div class="flex justify-center pb-1">
 							<Button
 								size="sm"

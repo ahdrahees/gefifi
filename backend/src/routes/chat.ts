@@ -6,8 +6,8 @@ import { authenticateToken, AuthenticatedRequest, JwtPayload } from '../auth';
 import { getSignedAudioUrl } from '../file-storage';
 import { chatFileUpload } from './shared/middleware';
 import {
+	createChatMessageWithPreview,
 	isStoredLastMessageCurrent,
-	saveChatLastMessage,
 	toChatLastMessage
 } from './shared/chat-summary';
 import crypto from 'crypto';
@@ -46,6 +46,36 @@ export function parseMessagePagination(query: {
 		latest,
 		before,
 		beforeId
+	};
+}
+
+/**
+ * Turn a Firestore query sliced with `limit + 1` into the returned page and a
+ * page-derived `hasMore` flag. Keeping availability on the same query prevents
+ * a concurrent count/read race from hiding older messages.
+ */
+export function selectMessagePage(
+	docs: Array<{ data(): unknown }>,
+	limit: number,
+	mode: 'latest' | 'before' | 'offset'
+): { messages: Message[]; hasMore: boolean } {
+	const hasMore = docs.length > limit;
+	if (mode === 'latest') {
+		return {
+			messages: docs
+				.slice(0, limit)
+				.map((doc) => doc.data() as Message)
+				.reverse(),
+			hasMore
+		};
+	}
+	if (mode === 'before') {
+		const page = hasMore ? docs.slice(docs.length - limit) : docs;
+		return { messages: page.map((doc) => doc.data() as Message), hasMore };
+	}
+	return {
+		messages: docs.slice(0, limit).map((doc) => doc.data() as Message),
+		hasMore
 	};
 }
 
@@ -174,10 +204,8 @@ router.post('/chat', authenticateToken, async (req: AuthenticatedRequest, res: R
 				content: initialMessageContent,
 				timestamp: now
 			};
-			await chatsDB.createInSubcollection(createdChat.id, 'messages', initialMessage);
-			const lastMessage = toChatLastMessage(initialMessage);
-			await saveChatLastMessage(chatsDB, createdChat.id, lastMessage);
-			createdChat.lastMessage = lastMessage;
+			await createChatMessageWithPreview(chatsDB, createdChat.id, initialMessage);
+			createdChat.lastMessage = toChatLastMessage(initialMessage);
 		}
 		res.status(201).json(createdChat);
 	} catch (error: unknown) {
@@ -368,9 +396,8 @@ router.post(
 					audioDuration: audioDuration
 				})
 			};
-			const createdMessage = await chatsDB.createInSubcollection(chatId, 'messages', newMessage);
-			await saveChatLastMessage(chatsDB, chatId, toChatLastMessage(newMessage));
-			res.status(201).json(createdMessage);
+			await createChatMessageWithPreview(chatsDB, chatId, newMessage);
+			res.status(201).json(newMessage);
 		} catch (error: unknown) {
 			console.error('Error sending message:', error);
 			const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
@@ -415,15 +442,17 @@ router.get(
 				const messagesRef = chatsDB.getCollectionRef().doc(chatId).collection('messages');
 				const countPromise = messagesRef.count().get();
 				let messagesSnapshot: QuerySnapshot | null = null;
+				let pageMode: 'latest' | 'before' | 'offset' = 'offset';
 
 				if (before || beforeId) {
+					pageMode = 'before';
 					if (beforeId) {
 						const cursorDoc = await messagesRef.doc(beforeId).get();
 						if (cursorDoc.exists) {
 							messagesSnapshot = await messagesRef
 								.orderBy('timestamp', 'asc')
 								.endBefore(cursorDoc)
-								.limitToLast(limit)
+								.limitToLast(limit + 1)
 								.get();
 						}
 					}
@@ -431,24 +460,29 @@ router.get(
 						messagesSnapshot = await messagesRef
 							.where('timestamp', '<', before)
 							.orderBy('timestamp', 'asc')
-							.limitToLast(limit)
+							.limitToLast(limit + 1)
 							.get();
 					}
 				} else if (latest) {
-					messagesSnapshot = await messagesRef.orderBy('timestamp', 'desc').limit(limit).get();
+					pageMode = 'latest';
+					messagesSnapshot = await messagesRef
+						.orderBy('timestamp', 'desc')
+						.limit(limit + 1)
+						.get();
 				} else {
 					messagesSnapshot = await messagesRef
 						.orderBy('timestamp', 'asc')
 						.offset(offset)
-						.limit(limit)
+						.limit(limit + 1)
 						.get();
 				}
 
 				const countSnapshot = await countPromise;
-				const paginatedMessages = messagesSnapshot
-					? messagesSnapshot.docs.map((doc) => doc.data() as Message)
-					: [];
-				if (latest) paginatedMessages.reverse();
+				const { messages: paginatedMessages, hasMore } = selectMessagePage(
+					messagesSnapshot?.docs ?? [],
+					limit,
+					pageMode
+				);
 				const totalCount = countSnapshot.data().count;
 
 				// Generate signed URLs for voice messages
@@ -473,12 +507,7 @@ router.get(
 				res.status(200).json({
 					messages: messagesWithSignedUrls,
 					totalCount,
-					hasMore:
-						before || beforeId
-							? paginatedMessages.length === limit
-							: latest
-								? totalCount > paginatedMessages.length
-								: offset + limit < totalCount
+					hasMore
 				});
 			} catch (subcollectionError: unknown) {
 				// Handle case where messages subcollection doesn't exist yet

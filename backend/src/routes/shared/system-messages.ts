@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { FirestoreCollection } from '../../data';
 import { Chat, Message } from '../../interfaces';
-import { saveChatLastMessage, toChatLastMessage } from './chat-summary';
+import { createChatMessageWithPreview } from './chat-summary';
 
 const chatsDB = new FirestoreCollection<Chat>('chats');
 
@@ -53,8 +53,7 @@ export async function sendSystemMessage(
 				timestamp: now,
 				...definedEntityIds // Firestore rejects undefined field values
 			};
-			await chatsDB.createInSubcollection(relevantChat.id, 'messages', notificationMessage);
-			await saveChatLastMessage(chatsDB, relevantChat.id, toChatLastMessage(notificationMessage));
+			await createChatMessageWithPreview(chatsDB, relevantChat.id, notificationMessage);
 			console.log(`[System Message] Sent notification to chat ${relevantChat.id}`);
 		} else {
 			console.warn(

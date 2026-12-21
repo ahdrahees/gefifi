@@ -276,7 +276,9 @@ export class FirestoreCollection<T extends Identifiable> {
 			if (!doc.exists) return { updated: false, item: undefined };
 			const current = doc.data() as T;
 			if (!predicate(current)) return { updated: false, item: current };
-			transaction.set(docRef, dataToUpdate, { merge: true });
+			// update() replaces top-level fields (including complete maps) rather
+			// than deep-merging nested fields like set({ merge: true }).
+			transaction.update(docRef, dataToUpdate);
 			return { updated: true, item: { ...current, ...dataToUpdate } as T };
 		});
 	}

@@ -68,6 +68,8 @@
 	let destroyed = false;
 	let inFlight = false;
 	let pendingRefresh = false;
+	let realtimeConnected = false;
+	let reconcileFailed = false;
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let realtimeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,6 +177,7 @@
 	}
 
 	async function fetchChats(silent = false): Promise<number | null> {
+		if (destroyed) return null;
 		if (inFlight) {
 			pendingRefresh = true;
 			return null;
@@ -189,6 +192,7 @@
 			if (destroyed) return null;
 
 			rawChats = list;
+			reconcileFailed = false;
 			errorMessage = '';
 			errorStatus = null;
 
@@ -196,6 +200,7 @@
 			chatListCache.chats = [...list];
 			chatListCache.profiles = { ...profiles };
 			chatListCache.cachedAt = Date.now();
+			if (realtimeConnected) stopPolling();
 			return null;
 		} catch (error: unknown) {
 			const status = errorStatusOf(error);
@@ -205,7 +210,12 @@
 			if ((!silent && !hasRows) || status === 401) {
 				errorMessage = errorText(error, 'Could not load conversations.');
 			}
-			if (status === 401) stopPolling();
+			if (status === 401) {
+				stopPolling();
+			} else {
+				reconcileFailed = true;
+				startPolling();
+			}
 			return status;
 		} finally {
 			inFlight = false;
@@ -218,7 +228,7 @@
 	}
 
 	function startPolling(): void {
-		if (pollTimer || errorStatus === 401) return;
+		if (destroyed || pollTimer || errorStatus === 401) return;
 		pollTimer = setInterval(() => {
 			if (!document.hidden) void fetchChats(true);
 		}, 5000);
@@ -231,12 +241,17 @@
 		}
 	}
 
-	function handleRealtimeStatus(status: 'connected' | 'error'): void {
+	function handleRealtimeStatus(status: 'connected' | 'cached' | 'error'): void {
 		if (destroyed) return;
+		realtimeConnected = status === 'connected';
 		// While the realtime listener is healthy its snapshot callback drives
-		// refreshes; the 5s timer is only the fallback.
-		if (status === 'connected') stopPolling();
-		else startPolling();
+		// refreshes; the 5s timer is only the fallback for cache-only/offline
+		// snapshots and failed reconciliation.
+		if (realtimeConnected) {
+			if (!reconcileFailed) stopPolling();
+		} else {
+			startPolling();
+		}
 	}
 
 	async function startRealtime(): Promise<void> {
@@ -337,6 +352,8 @@
 	function teardown(): void {
 		destroyed = true;
 		pendingRefresh = false;
+		realtimeConnected = false;
+		reconcileFailed = false;
 		stopPolling();
 		if (realtimeTimer) clearTimeout(realtimeTimer);
 		realtimeUnsub?.();

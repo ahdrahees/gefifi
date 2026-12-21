@@ -45,6 +45,11 @@ the public/tunnel URLs. It always starts the emulators with
 `--export-on-exit=.tmp/firebase-export`, so mock data survives restarts
 (`--stop` lets the emulators shut down cleanly and export).
 
+> The direct HTTP Tailscale origin is convenient on the tailnet but is not a
+> browser secure context. Agent approval confirmation and voice recording
+> need HTTPS APIs; for those flows, set `QA_PUBLIC_URL` to the HTTPS Tailscale
+> proxy origin so Vite and the agent use matching origins.
+
 Requirements: `bun`, Python ADK venv (`agents/.venv`), and a JRE/JDK for the
 Firestore and Storage emulators (`java` on PATH). If Java is missing the script
 stops with an install hint instead of starting a half-working stack. Set
@@ -175,6 +180,10 @@ bun run dev -- --config vite.local.config.ts --host 0.0.0.0 --port 5173 --strict
 ```
 
 Open `http://far.tail210796.ts.net:5173`.
+
+For secure-context flows (agent approvals, voice recording), use the HTTPS
+tailscale proxy origin instead of the direct HTTP port and set `QA_PUBLIC_URL`
+to that same origin.
 
 ## 6. Sign in as a seeded user
 

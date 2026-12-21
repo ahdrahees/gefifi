@@ -19,7 +19,11 @@ import { db } from '$lib/firebase';
 import type { Message, Chat } from '$lib/types';
 import { secureMessageUrls } from '$lib/services/secureUrls';
 
-export type RealtimeStatus = 'connected' | 'error';
+export type RealtimeStatus = 'connected' | 'cached' | 'error';
+
+export function realtimeStatusForSnapshot(fromCache: boolean): RealtimeStatus {
+	return fromCache ? 'cached' : 'connected';
+}
 
 export interface RealtimeSubscriptionOptions {
 	onStatus?: (status: RealtimeStatus) => void;
@@ -85,8 +89,9 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 
 		const unsubscribe = onSnapshot(
 			messagesQuery,
+			{ includeMetadataChanges: true },
 			async (snapshot) => {
-				options?.onStatus?.('connected');
+				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
 				const currentGeneration = ++generation;
 				const messages: Message[] = [];
 				snapshot.forEach((doc) => {
@@ -225,8 +230,9 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 
 		return onSnapshot(
 			userChatsQuery,
+			{ includeMetadataChanges: true },
 			async (snapshot) => {
-				options?.onStatus?.('connected');
+				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
 				const chats: Chat[] = [];
 
 				// Prefer the preview stored on the chat document. Older chats

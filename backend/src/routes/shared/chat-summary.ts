@@ -3,21 +3,44 @@ import type { Chat, Message } from '../../interfaces';
 
 export type ChatLastMessage = NonNullable<Chat['lastMessage']>;
 
-/**
- * Persist a message preview monotonically so an out-of-order concurrent write
- * cannot move the chat preview and updatedAt back to an older message.
- */
-export async function saveChatLastMessage(
-	chats: Pick<FirestoreCollection<Chat>, 'updateIf'>,
-	chatId: string,
+/** Only move the chat preview and activity timestamp forward in time. */
+export function shouldUpdateChatPreview(
+	chat: Pick<Chat, 'lastMessage'>,
 	lastMessage: ChatLastMessage
-): Promise<boolean> {
-	const result = await chats.updateIf(
-		chatId,
-		(current) => !current.lastMessage || current.lastMessage.timestamp <= lastMessage.timestamp,
-		{ lastMessage, updatedAt: lastMessage.timestamp }
-	);
-	return result.updated;
+): boolean {
+	return !chat.lastMessage || chat.lastMessage.timestamp <= lastMessage.timestamp;
+}
+
+/**
+ * Persist a message and its parent chat preview in one transaction. Keeping
+ * the two writes atomic prevents a durable message from hiding behind an older
+ * trusted preview if the parent update fails.
+ */
+export async function createChatMessageWithPreview(
+	chats: Pick<FirestoreCollection<Chat>, 'getDocumentRef'>,
+	chatId: string,
+	message: Message
+): Promise<void> {
+	const chatRef = chats.getDocumentRef(chatId);
+	const messageRef = chatRef.collection('messages').doc(message.id);
+	const lastMessage = toChatLastMessage(message);
+
+	await chatRef.firestore.runTransaction(async (transaction) => {
+		const chatDoc = await transaction.get(chatRef);
+		if (!chatDoc.exists) {
+			throw new Error(`Chat ${chatId} not found.`);
+		}
+		const current = chatDoc.data() as Chat;
+		transaction.set(messageRef, message);
+		if (shouldUpdateChatPreview(current, lastMessage)) {
+			// update() replaces the entire lastMessage map so stale media fields
+			// from an older preview cannot survive.
+			transaction.update(chatRef, {
+				lastMessage,
+				updatedAt: lastMessage.timestamp
+			});
+		}
+	});
 }
 
 /**

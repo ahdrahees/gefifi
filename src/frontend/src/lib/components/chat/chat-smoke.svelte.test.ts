@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Chat } from '$lib/types';
 import ChatListPane from './ChatListPane.svelte';
 import ChatMessageItem from './ChatMessageItem.svelte';
 import ChatThread from './ChatThread.svelte';
@@ -54,6 +55,24 @@ const mocks = vi.hoisted(() => {
 	return {
 		chats,
 		messages,
+		authUser: null as { uid: string } | null,
+		subscribeToMessages: vi.fn(
+			(
+				_chatId: string,
+				_callback: (messages: unknown[]) => void,
+				_limit?: number,
+				_options?: { onStatus?: (status: string) => void }
+			) =>
+				() => {}
+		),
+		subscribeToUserChats: vi.fn(
+			(
+				_userId: string,
+				_callback: (chats: Chat[]) => void,
+				_options?: { onStatus?: (status: string) => void }
+			) =>
+				() => {}
+		),
 		getUserChats: vi.fn(async () => chats),
 		getUserById: vi.fn(async (id: string) => ({
 			id,
@@ -69,11 +88,22 @@ const mocks = vi.hoisted(() => {
 			updatedAt: ''
 		})),
 		getChatById: vi.fn(async () => chats[0]),
-		getChatMessages: vi.fn(async () => ({
-			messages,
-			totalCount: messages.length,
-			hasMore: false
-		})),
+		getChatMessages: vi.fn(
+			async (
+				_chatId: string,
+				_options?: {
+					limit?: number;
+					offset?: number;
+					latest?: boolean;
+					before?: string;
+					beforeId?: string;
+				}
+			) => ({
+				messages,
+				totalCount: messages.length,
+				hasMore: false
+			})
+		),
 		sendChatMessage: vi.fn(async (_chatId: string, data: { messageId?: string }) => ({
 			id: data.messageId ?? 'sent-id',
 			senderId: 'local-customer',
@@ -139,15 +169,15 @@ vi.mock('$lib/firebase', () => ({
 
 vi.mock('firebase/auth', () => ({
 	onAuthStateChanged: (_auth: unknown, callback: (user: unknown) => void) => {
-		callback(null);
+		callback(mocks.authUser);
 		return () => {};
 	}
 }));
 
 vi.mock('$lib/services/realtimeChat', () => ({
 	realtimeChatService: {
-		subscribeToMessages: vi.fn(() => () => {}),
-		subscribeToUserChats: vi.fn(() => () => {})
+		subscribeToMessages: mocks.subscribeToMessages,
+		subscribeToUserChats: mocks.subscribeToUserChats
 	}
 }));
 
@@ -157,6 +187,16 @@ vi.mock('$lib/agent/agentUi.svelte', () => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.authUser = null;
+	mocks.subscribeToMessages.mockImplementation(() => () => {});
+	mocks.subscribeToUserChats.mockImplementation(() => () => {});
+	mocks.getUserChats.mockImplementation(async () => mocks.chats);
+	mocks.getChatById.mockImplementation(async () => mocks.chats[0]);
+	mocks.getChatMessages.mockImplementation(async () => ({
+		messages: mocks.messages,
+		totalCount: mocks.messages.length,
+		hasMore: false
+	}));
 	Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
 		configurable: true,
 		value: vi.fn()
@@ -364,5 +404,195 @@ describe('chat redesign smoke', () => {
 			screen.getByText('Could not upload the voice message. Retry in a moment.')
 		).toBeInTheDocument();
 		expect(container.firstElementChild?.className).toContain('justify-end');
+	});
+
+	it('keeps the earliest cursor moving across equal-timestamp pages and uses page hasMore', async () => {
+		const tie = '2026-12-08T16:21:34.545Z';
+		const message = (id: string, content: string) => ({
+			id,
+			senderId: 'local-expert-2',
+			content,
+			timestamp: tie,
+			messageType: 'text' as const
+		});
+
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => ({
+				messages: [message('msg-3', 'Three'), message('msg-4', 'Four')],
+				totalCount: 4,
+				hasMore: true
+			}))
+			.mockImplementationOnce(async () => ({
+				messages: [message('msg-1', 'One'), message('msg-2', 'Two')],
+				totalCount: 4,
+				hasMore: true
+			}))
+			.mockImplementationOnce(async () => ({
+				messages: [],
+				totalCount: 4,
+				hasMore: false
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		expect(await screen.findByText('Three')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Load earlier messages/i }));
+
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2));
+		expect(mocks.getChatMessages.mock.calls[1][1]).toMatchObject({
+			before: tie,
+			beforeId: 'msg-3'
+		});
+		expect(await screen.findByText('One')).toBeInTheDocument();
+
+		// hasMore, not totalCount minus the loaded length, keeps history available.
+		const stillAvailable = screen.getByRole('button', { name: /Load earlier messages/i });
+		await fireEvent.click(stillAvailable);
+		await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+		expect(mocks.getChatMessages.mock.calls[2][1]).toMatchObject({
+			before: tie,
+			beforeId: 'msg-1'
+		});
+	});
+
+	it('restarts fallback polling when a realtime-triggered list refresh fails', async () => {
+		const intervalCallbacks: Array<() => void> = [];
+		const originalSetInterval = globalThis.setInterval;
+		const originalClearInterval = globalThis.clearInterval;
+		const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+			handler: TimerHandler,
+			timeout?: number,
+			...args: unknown[]
+		) => {
+			if (timeout === 5000 && typeof handler === 'function') {
+				intervalCallbacks.push(() => handler());
+				return 101;
+			}
+			return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
+		}) as unknown as typeof setInterval);
+		const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
+			id?: unknown
+		) => {
+			if (id === 101) return;
+			(originalClearInterval as (input: unknown) => void)(id);
+		}) as unknown as typeof clearInterval);
+		let realtimeCallback: ((chats: Chat[]) => void) | undefined;
+		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
+		let failNext = false;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToUserChats.mockImplementation((_userId, callback, options) => {
+			realtimeCallback = callback;
+			realtimeOptions = options;
+			return () => {};
+		});
+		mocks.getUserChats.mockImplementation(async () => {
+			if (failNext) {
+				failNext = false;
+				throw new Error('temporary outage');
+			}
+			return mocks.chats;
+		});
+
+		try {
+			render(ChatListPane, { activeChatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToUserChats).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(await screen.findByText('Meera Rao')).toBeInTheDocument();
+
+			realtimeOptions?.onStatus?.('connected');
+			const intervalsBeforeFailure = intervalCallbacks.length;
+			failNext = true;
+			realtimeCallback?.(mocks.chats);
+
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(2), {
+				timeout: 2500
+			});
+			await waitFor(() => expect(intervalCallbacks.length).toBe(intervalsBeforeFailure + 1));
+
+			intervalCallbacks[intervalCallbacks.length - 1]();
+			await waitFor(() => expect(mocks.getUserChats).toHaveBeenCalledTimes(3));
+			expect(screen.getByText('Meera Rao')).toBeInTheDocument();
+		} finally {
+			setIntervalSpy.mockRestore();
+			clearIntervalSpy.mockRestore();
+		}
+	});
+
+	it('restarts fallback polling when a realtime-triggered thread refresh fails', async () => {
+		const intervalCallbacks: Array<() => void> = [];
+		const originalSetInterval = globalThis.setInterval;
+		const originalClearInterval = globalThis.clearInterval;
+		const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+			handler: TimerHandler,
+			timeout?: number,
+			...args: unknown[]
+		) => {
+			if (timeout === 5000 && typeof handler === 'function') {
+				intervalCallbacks.push(() => handler());
+				return 101;
+			}
+			return (originalSetInterval as (...input: unknown[]) => unknown)(handler, timeout, ...args);
+		}) as unknown as typeof setInterval);
+		const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(((
+			id?: unknown
+		) => {
+			if (id === 101) return;
+			(originalClearInterval as (input: unknown) => void)(id);
+		}) as unknown as typeof clearInterval);
+		let realtimeCallback: (() => void) | undefined;
+		let realtimeOptions: { onStatus?: (status: string) => void } | undefined;
+		let failNext = false;
+
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback, _limit, options) => {
+			realtimeCallback = () => callback([]);
+			realtimeOptions = options;
+			return () => {};
+		});
+		mocks.getChatMessages.mockImplementation(async () => {
+			if (failNext) {
+				failNext = false;
+				throw new Error('temporary outage');
+			}
+			return {
+				messages: mocks.messages,
+				totalCount: mocks.messages.length,
+				hasMore: false
+			};
+		});
+
+		try {
+			render(ChatThread, { chatId: 'chat-plumbing' });
+			await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+				timeout: 5000
+			});
+			expect(
+				await screen.findByText('I can inspect the leak tomorrow morning.')
+			).toBeInTheDocument();
+
+			realtimeOptions?.onStatus?.('connected');
+			const intervalsBeforeFailure = intervalCallbacks.length;
+			failNext = true;
+			realtimeCallback?.();
+
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(2), {
+				timeout: 2500
+			});
+			await waitFor(() => expect(intervalCallbacks.length).toBe(intervalsBeforeFailure + 1));
+			expect(await screen.findByText('Messages may be out of date')).toBeInTheDocument();
+
+			// The fallback poll respects the 900ms refresh throttle.
+			await new Promise((resolve) => setTimeout(resolve, 950));
+			intervalCallbacks[intervalCallbacks.length - 1]();
+			await waitFor(() => expect(mocks.getChatMessages).toHaveBeenCalledTimes(3));
+			await waitFor(() =>
+				expect(screen.queryByText('Messages may be out of date')).not.toBeInTheDocument()
+			);
+		} finally {
+			setIntervalSpy.mockRestore();
+			clearIntervalSpy.mockRestore();
+		}
 	});
 });
