@@ -1,5 +1,5 @@
 // gefifi-2/backend/src/data.ts
-import { Firestore } from '@google-cloud/firestore';
+import { Firestore, type UpdateData } from '@google-cloud/firestore';
 import type {
 	User,
 	WorkRequest,
@@ -92,26 +92,6 @@ export class FirestoreCollection<T extends Identifiable> {
 	/** Exposed for multi-document transactions in route handlers. */
 	public getCollectionRef() {
 		return this.collection;
-	}
-
-	/**
-	 * Creates a new document in a subcollection.
-	 * @param parentDocId The ID of the parent document
-	 * @param subcollectionName The name of the subcollection
-	 * @param item The data to create. Must include a unique 'id' property.
-	 * @returns A promise that resolves to the created item.
-	 */
-	public async createInSubcollection<S extends Identifiable>(
-		parentDocId: string,
-		subcollectionName: string,
-		item: S
-	): Promise<S> {
-		if (!item.id || typeof item.id !== 'string' || item.id.trim() === '') {
-			throw new Error('Item must have a non-empty string id to be created.');
-		}
-		const docRef = this.collection.doc(parentDocId).collection(subcollectionName).doc(item.id);
-		await docRef.set(item);
-		return item;
 	}
 
 	/**
@@ -268,8 +248,11 @@ export class FirestoreCollection<T extends Identifiable> {
 	public async updateIf(
 		id: string,
 		predicate: (current: T) => boolean,
-		dataToUpdate: Partial<Omit<T, 'id'>>
+		dataToUpdate: UpdateData<T>
 	): Promise<{ updated: boolean; item: T | undefined }> {
+		if (Object.keys(dataToUpdate).length === 0) {
+			throw new Error('updateIf requires at least one field to update.');
+		}
 		const docRef = this.collection.doc(id);
 		return docRef.firestore.runTransaction(async (transaction) => {
 			const doc = await transaction.get(docRef);

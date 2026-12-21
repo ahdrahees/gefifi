@@ -9,7 +9,11 @@ import {
 	uploadFile
 } from '../file-storage';
 import { attachmentUpload } from './shared/middleware';
-import { createChatMessageWithPreview, shouldUpdateChatPreview } from './shared/chat-summary';
+import {
+	createChatMessageWithPreview,
+	shouldUpdateChatPreview,
+	toChatLastMessage
+} from './shared/chat-summary';
 import { v4 as uuidv4 } from 'uuid';
 // Import the existing db instance from data.ts
 import {
@@ -1435,12 +1439,7 @@ router.post(
 						updatedAt: new Date().toISOString()
 					});
 					transaction.create(messageRef, quoteMessage);
-					const lastMessage = {
-						id: messageId,
-						content: quoteMessage.content,
-						timestamp: quoteMessage.timestamp,
-						senderId: userId
-					};
+					const lastMessage = toChatLastMessage(quoteMessage);
 					if (shouldUpdateChatPreview(currentChat, lastMessage)) {
 						transaction.update(chatRef, {
 							lastMessage,

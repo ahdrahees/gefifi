@@ -92,6 +92,10 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 			{ includeMetadataChanges: true },
 			async (snapshot) => {
 				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
+				// Metadata-only transitions only change the connection status;
+				// the payload has not changed, so do not redo enrichment or
+				// trigger another REST reconciliation.
+				if (snapshot.docChanges().length === 0) return;
 				const currentGeneration = ++generation;
 				const messages: Message[] = [];
 				snapshot.forEach((doc) => {
@@ -233,6 +237,7 @@ class RealtimeChatServiceImpl implements RealtimeChatService {
 			{ includeMetadataChanges: true },
 			async (snapshot) => {
 				options?.onStatus?.(realtimeStatusForSnapshot(snapshot.metadata.fromCache));
+				if (snapshot.docChanges().length === 0) return;
 				const chats: Chat[] = [];
 
 				// Prefer the preview stored on the chat document. Older chats

@@ -185,7 +185,6 @@ router.post(
 					...(materialRequestId && { MaterialRequestId: materialRequestId })
 				};
 				await createChatMessageWithPreview(chatsDB, existingChat.id, newMessage);
-				existingChat.updatedAt = now;
 			}
 
 			if (workRequest) {

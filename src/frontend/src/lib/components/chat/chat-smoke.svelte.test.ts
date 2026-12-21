@@ -520,6 +520,40 @@ describe('chat redesign smoke', () => {
 		}
 	});
 
+	it('recovers earlier-history availability after an initial message load failure', async () => {
+		let realtimeCallback: (() => void) | undefined;
+		mocks.authUser = { uid: 'local-customer' };
+		mocks.subscribeToMessages.mockImplementation((_chatId, callback) => {
+			realtimeCallback = () => callback([]);
+			return () => {};
+		});
+		mocks.getChatMessages
+			.mockImplementationOnce(async () => {
+				throw new Error('temporary outage');
+			})
+			.mockImplementationOnce(async () => ({
+				messages: [mocks.messages[0]],
+				totalCount: 2,
+				hasMore: true
+			}));
+
+		render(ChatThread, { chatId: 'chat-plumbing' });
+
+		await waitFor(() => expect(mocks.subscribeToMessages).toHaveBeenCalledTimes(1), {
+			timeout: 5000
+		});
+		expect(await screen.findByText('Messages could not load')).toBeInTheDocument();
+
+		realtimeCallback?.();
+
+		expect(
+			await screen.findByRole('button', { name: /Load earlier messages/i }, { timeout: 2500 })
+		).toBeInTheDocument();
+		expect(
+			screen.getByText('I can inspect the leak tomorrow morning.', { exact: false })
+		).toBeInTheDocument();
+	});
+
 	it('restarts fallback polling when a realtime-triggered thread refresh fails', async () => {
 		const intervalCallbacks: Array<() => void> = [];
 		const originalSetInterval = globalThis.setInterval;

@@ -448,13 +448,14 @@ router.get(
 					pageMode = 'before';
 					if (beforeId) {
 						const cursorDoc = await messagesRef.doc(beforeId).get();
-						if (cursorDoc.exists) {
-							messagesSnapshot = await messagesRef
-								.orderBy('timestamp', 'asc')
-								.endBefore(cursorDoc)
-								.limitToLast(limit + 1)
-								.get();
+						if (!cursorDoc.exists) {
+							return res.status(400).json({ message: 'Invalid history cursor.' });
 						}
+						messagesSnapshot = await messagesRef
+							.orderBy('timestamp', 'asc')
+							.endBefore(cursorDoc)
+							.limitToLast(limit + 1)
+							.get();
 					}
 					if (!messagesSnapshot && before) {
 						messagesSnapshot = await messagesRef

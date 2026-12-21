@@ -331,7 +331,7 @@
 			}
 			for (const message of next) combined.set(message.id, message);
 			serverMessages = mergeServerMessages(serverMessages, sortMessages([...combined.values()]));
-			if (serverMessages.length === 0 || missedWindow) {
+			if (previousLatest === undefined || missedWindow) {
 				hasEarlierMessages = next.length > 0 && response.hasMore;
 			}
 			reconcileFailed = false;
@@ -419,6 +419,7 @@
 			realtimeAuthUnsub = onAuthStateChanged(auth, (firebaseUser) => {
 				realtimeMessagesUnsub?.();
 				realtimeMessagesUnsub = undefined;
+				realtimeConnected = false;
 				if (destroyed) return;
 				if (!firebaseUser) {
 					startPolling();
@@ -433,11 +434,13 @@
 						{ onStatus: handleRealtimeStatus }
 					);
 				} catch (error) {
+					realtimeConnected = false;
 					console.warn('[Chat] Firebase message listener could not start:', error);
 					startPolling();
 				}
 			});
 		} catch (error) {
+			realtimeConnected = false;
 			console.warn('[Chat] Firebase is unavailable; using 5s polling.', error);
 			startPolling();
 		}

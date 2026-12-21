@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	onSnapshot: vi.fn(),
+	secureMessageUrls: vi.fn(async () => {}),
 	getDocs: vi.fn(async () => ({ empty: true, docs: [], forEach: () => {} }))
 }));
 
@@ -22,7 +23,7 @@ vi.mock('firebase/firestore', () => ({
 
 vi.mock('$lib/firebase', () => ({ db: {} }));
 vi.mock('$lib/services/secureUrls', () => ({
-	secureMessageUrls: vi.fn(async () => {})
+	secureMessageUrls: mocks.secureMessageUrls
 }));
 
 import { realtimeChatService, realtimeStatusForSnapshot } from './realtimeChat';
@@ -48,13 +49,15 @@ describe('realtimeChat connection status', () => {
 			}
 		);
 		const statuses: string[] = [];
+		const callback = vi.fn();
 
-		realtimeChatService.subscribeToMessages('chat-1', () => {}, 50, {
+		realtimeChatService.subscribeToMessages('chat-1', callback, 50, {
 			onStatus: (status) => statuses.push(status)
 		});
 
 		const snapshot = (fromCache: boolean) => ({
 			metadata: { fromCache },
+			docChanges: () => [],
 			forEach: () => {}
 		});
 		await snapshotHandler?.(snapshot(true));
@@ -62,6 +65,8 @@ describe('realtimeChat connection status', () => {
 		await snapshotHandler?.(snapshot(true));
 
 		expect(statuses).toEqual(['cached', 'connected', 'cached']);
+		expect(callback).not.toHaveBeenCalled();
+		expect(mocks.secureMessageUrls).not.toHaveBeenCalled();
 	});
 
 	it('watches metadata changes and only reports connected for non-cache chat-list snapshots', async () => {
@@ -74,13 +79,15 @@ describe('realtimeChat connection status', () => {
 			}
 		);
 		const statuses: string[] = [];
+		const callback = vi.fn();
 
-		realtimeChatService.subscribeToUserChats('user-1', () => {}, {
+		realtimeChatService.subscribeToUserChats('user-1', callback, {
 			onStatus: (status) => statuses.push(status)
 		});
 
 		const snapshot = (fromCache: boolean) => ({
 			metadata: { fromCache },
+			docChanges: () => [],
 			docs: []
 		});
 		await snapshotHandler?.(snapshot(true));
@@ -88,5 +95,45 @@ describe('realtimeChat connection status', () => {
 		await snapshotHandler?.(snapshot(true));
 
 		expect(statuses).toEqual(['cached', 'connected', 'cached']);
+		expect(callback).not.toHaveBeenCalled();
+		expect(mocks.getDocs).not.toHaveBeenCalled();
+	});
+
+	it('still delivers changed message snapshots after ignoring metadata-only updates', async () => {
+		let snapshotHandler: ((snapshot: unknown) => Promise<void>) | undefined;
+		mocks.onSnapshot.mockImplementation(
+			(_query: unknown, _options: unknown, next: (snapshot: unknown) => Promise<void>) => {
+				snapshotHandler = next;
+				return () => {};
+			}
+		);
+		const callback = vi.fn();
+		realtimeChatService.subscribeToMessages('chat-1', callback, 50, {
+			onStatus: () => {}
+		});
+
+		await snapshotHandler?.({
+			metadata: { fromCache: true },
+			docChanges: () => [],
+			forEach: () => {}
+		});
+		expect(callback).not.toHaveBeenCalled();
+
+		await snapshotHandler?.({
+			metadata: { fromCache: false },
+			docChanges: () => [{ type: 'added' }],
+			forEach: (visit: (doc: unknown) => void) =>
+				visit({
+					id: 'm-1',
+					data: () => ({
+						content: 'Hello',
+						timestamp: '2026-12-21T10:00:00.000Z',
+						senderId: 'user-1'
+					})
+				})
+		});
+
+		expect(mocks.secureMessageUrls).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledTimes(1);
 	});
 });

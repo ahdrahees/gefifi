@@ -271,6 +271,7 @@
 			realtimeAuthUnsub = onAuthStateChanged(auth, (firebaseUser) => {
 				realtimeUnsub?.();
 				realtimeUnsub = undefined;
+				realtimeConnected = false;
 				if (destroyed) return;
 				if (!firebaseUser) {
 					startPolling();
@@ -297,11 +298,13 @@
 						{ onStatus: handleRealtimeStatus }
 					);
 				} catch (error) {
+					realtimeConnected = false;
 					console.warn('[Chat] Firebase chat list listener could not start:', error);
 					startPolling();
 				}
 			});
 		} catch (error) {
+			realtimeConnected = false;
 			console.warn('[Chat] Firebase is unavailable; using 5s polling.', error);
 			startPolling();
 		}
