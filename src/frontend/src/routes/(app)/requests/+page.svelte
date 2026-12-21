@@ -459,7 +459,7 @@
 			<Button
 				variant="outline"
 				class="btn-secondary"
-				onclick={() => openAgent({ surface: 'home' })}
+				onclick={() => openAgent()}
 			>
 				<SparkleIcon aria-hidden="true" />
 				Ask Gefifi
@@ -616,7 +616,7 @@
 						</a>
 					{/snippet}
 				</Button>
-				<Button size="sm" variant="link" onclick={() => openAgent({ surface: 'home' })}>
+				<Button size="sm" variant="link" onclick={() => openAgent()}>
 					Ask Gefifi
 				</Button>
 			</EmptyActions>

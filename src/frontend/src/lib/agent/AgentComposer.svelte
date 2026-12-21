@@ -265,8 +265,10 @@
 				Enter to send · Shift + Enter for a new line
 			{/if}
 		</p>
-		{#if context?.title}
-			<p class="caption text-muted-foreground min-w-0 truncate">Context: {context.title}</p>
+		{#if context && context.surface !== 'home' && context.title?.trim()}
+			<p class="caption text-muted-foreground min-w-0 truncate">
+				Context: {context.title.trim()}
+			</p>
 		{/if}
 	</div>
 </div>

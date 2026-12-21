@@ -72,10 +72,19 @@ describe('agent surfaces', () => {
 	it('opens the global agent drawer with the current context', async () => {
 		agentUi.open = true;
 		agentUi.context = { surface: 'request', entityType: 'request', entityId: 'wr-1042' };
-		render(AgentDrawer);
+		const { unmount } = render(AgentDrawer);
 
 		expect(await screen.findByText('Ask Gefifi')).toBeInTheDocument();
 		expect(screen.getByText(/Request · wr-1042/)).toBeInTheDocument();
+		unmount();
+	});
+
+	it('hides the drawer context chip when no record or title is available', () => {
+		agentUi.open = true;
+		agentUi.context = { surface: 'home' };
+		render(AgentDrawer);
+
+		expect(screen.queryByText('Workspace')).not.toBeInTheDocument();
 	});
 
 	it('lists commands in the command palette', async () => {

@@ -2,6 +2,7 @@
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { onDestroy } from 'svelte';
 	import {
 		Alert,
 		AlertActions,
@@ -29,6 +30,8 @@
 		WarningCircleIcon,
 		WrenchIcon
 	} from 'phosphor-svelte';
+	import { setAgentContext } from '$lib/agent/agentUi.svelte';
+	import type { AgentContext } from '$lib/agent/types';
 	import apiClient, { ApiError, type ContractData } from '$lib/api';
 	import ContractForm from '$lib/contracts/ContractForm.svelte';
 	import type { ContractFormValues, ContractRequestContext } from '$lib/contracts/types';
@@ -47,6 +50,10 @@
 	let loadedKey = '';
 	let requestSequence = 0;
 	let saved = false;
+
+	onDestroy(() => {
+		requestSequence += 1;
+	});
 
 	const isCustomer = $derived(authState.user?.userType === 'customer');
 	const editable = $derived(contract?.status === 'revision_requested');
@@ -93,6 +100,20 @@
 		}
 	}
 
+	function firstContextLine(value: string | undefined): string {
+		const line = (value ?? '').split('\n')[0]?.trim() ?? '';
+		return line.slice(0, 100);
+	}
+
+	function contractEditAgentContext(loaded: Contract): AgentContext {
+		return {
+			surface: 'contract',
+			entityType: 'contract',
+			entityId: loaded.id,
+			title: firstContextLine(loaded.agreementSummary || loaded.workDetails) || 'Contract'
+		};
+	}
+
 	async function loadContract(id: string): Promise<void> {
 		const sequence = ++requestSequence;
 		isLoading = true;
@@ -106,8 +127,10 @@
 			const loaded = await apiClient.getContractById(id);
 			if (sequence !== requestSequence) return;
 			contract = loaded;
+			setAgentContext(contractEditAgentContext(loaded));
 		} catch (cause) {
 			if (sequence !== requestSequence) return;
+			setAgentContext({ surface: 'contract' });
 			if (cause instanceof ApiError && cause.status === 404) {
 				notFound = true;
 			} else if (cause instanceof ApiError && (cause.status === 403 || cause.status === 401)) {

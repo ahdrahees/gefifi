@@ -150,6 +150,25 @@ function renderComposer(props: Record<string, unknown> = {}) {
 	});
 }
 
+describe('AgentComposer page context', () => {
+	it('hides generic home context and shows the concrete record context', async () => {
+		const { unmount } = renderComposer({ context: { surface: 'home' } });
+		expect(screen.queryByText(/Context:/)).not.toBeInTheDocument();
+		unmount();
+
+		renderComposer({
+			context: {
+				surface: 'request',
+				entityType: 'request',
+				entityId: 'wr-waterproofing',
+				requestType: 'work',
+				title: 'Bathroom waterproofing — 2BHK'
+			}
+		});
+		expect(screen.getByText('Context: Bathroom waterproofing — 2BHK')).toBeInTheDocument();
+	});
+});
+
 describe('AgentComposer dictation', () => {
 	beforeEach(() => {
 		clockNow = Date.parse('2026-11-30T00:00:00Z');

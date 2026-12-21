@@ -7,6 +7,7 @@ from google.adk.tools.tool_context import ToolContext
 
 from build_assist_agent.auth_types import AuthData
 from build_assist_agent.config import API_BASE_URL
+from build_assist_agent.page_context import resolve_request_id
 from build_assist_agent.tool_types import HTTPStatusErrorResponse
 
 from .artifact_utils import resolve_upload_filenames
@@ -565,15 +566,16 @@ async def get_active_material_requests_of_user(
 
 
 async def get_a_material_request_of_user_with_request_id(
-    request_id: str, tool_context: ToolContext
+    tool_context: ToolContext, request_id: Optional[str] = None
 ) -> dict[str, Any]:
     """
     Get a material request posts of customer.
 
     Use this tool when you have a material request ID and you want to retrieve or display the details of a specific request.
+    When the user refers to "this request" on their current page, omit request_id; it is resolved from the current page context.
 
     Args:
-        request_id (str): ID of the material request to retrieve.
+        request_id (str, optional): ID of the material request to retrieve. Omit to use the material request currently open on the user's page.
 
     Returns:
         dict: A dictionary containing the following:
@@ -581,6 +583,17 @@ async def get_a_material_request_of_user_with_request_id(
             If 'status' is 'success', includes 'material_request' key this will contain a material request post and 'message' key with the success message and what to do next.
             If 'status' is 'error', includes an 'error_message' key.
     """
+    request_id = resolve_request_id(
+        request_id, tool_context.state, expected_type="material"
+    )
+    if not request_id:
+        return {
+            "status": "error",
+            "error_message": (
+                "No material request is selected. Ask the user which request they mean "
+                "or use a list tool to find it."
+            ),
+        }
     logger.info(
         "TOOL[get_a_material_request_of_user_with_request_id]: called with request_id: %s",
         request_id,
@@ -1147,7 +1160,7 @@ async def update_material_request_status_tool_guardrail(
 
     try:
         response: dict[str, Any] = await get_a_material_request_of_user_with_request_id(
-            request_id, tool_context
+            request_id=request_id, tool_context=tool_context
         )
 
         # function status

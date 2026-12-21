@@ -625,7 +625,7 @@
 			.join('. ');
 
 		openAgent(
-			{ surface: 'request', title: 'New request' },
+			{ surface: 'request', requestType: activeType, title: 'New request' },
 			details ? `Draft a ${kind}. ${details}.` : `Draft a ${kind}. Ask me for the details you need.`
 		);
 	}
