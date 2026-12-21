@@ -393,11 +393,16 @@ router.post(
 			try {
 				// Send system message for non-chat quote submissions
 				// Find chat between customer and expert/supplier to send notification
-				const allChats = await chatsDB.getAll();
-				const participantChats = allChats.filter(
-					(chat) =>
-						chat.participants.includes(request.customerId) && chat.participants.includes(userId)
-				);
+				const candidateChats = await chatsDB
+					.getCollectionRef()
+					.where('participants', 'array-contains', request.customerId)
+					.get();
+				const participantChats = candidateChats.docs
+					.map((doc) => doc.data() as Chat)
+					.filter(
+						(chat) =>
+							chat.participants.includes(request.customerId) && chat.participants.includes(userId)
+					);
 				const relevantChat =
 					participantChats.find((chat) =>
 						requestType === 'work'
@@ -407,11 +412,12 @@ router.post(
 
 				if (relevantChat) {
 					const systemMessageId = uuidv4();
+					const systemMessageTimestamp = new Date().toISOString();
 					const systemMessage: Message = {
 						id: systemMessageId,
 						senderId: 'system',
 						content: `[System] A new quote "${title}" has been submitted for "${request.title}".`,
-						timestamp: new Date().toISOString(),
+						timestamp: systemMessageTimestamp,
 						messageType: 'text',
 						// Add quoteRequestId for clickable system message
 						quoteRequestId: requestId
@@ -425,13 +431,12 @@ router.post(
 						lastMessage: {
 							id: systemMessageId,
 							content: systemMessage.content,
-							timestamp: systemMessage.timestamp,
+							timestamp: systemMessageTimestamp,
 							senderId: 'system'
 						},
-						updatedAt: new Date().toISOString()
+						updatedAt: systemMessageTimestamp
 					});
 				}
-
 			} catch (notificationError: unknown) {
 				console.warn(
 					'Quote saved but the system notification failed:',
@@ -500,9 +505,12 @@ router.get(
 			}
 
 			// Get quotes for this request
-			const allQuotes = await quotesDB.getAll();
-			const quotes = allQuotes
-				.filter((quote) => quote.requestId === requestId)
+			const quotesSnapshot = await quotesDB
+				.getCollectionRef()
+				.where('requestId', '==', requestId)
+				.get();
+			const quotes = quotesSnapshot.docs
+				.map((doc) => doc.data() as Quote)
 				.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
 				.filter((quote) => {
 					// Filter quotes based on user type
@@ -516,45 +524,51 @@ router.get(
 					return false;
 				});
 
-			// Enrich quotes with user data
-			const enrichedQuotes = await Promise.all(
-				quotes.map(async (quote) => {
-					try {
-						// Get expert/supplier data
-						const expertSupplier = await usersDB.findById(quote.expertSupplierId);
-						// Get customer data
-						const customer = await usersDB.findById(quote.customerId);
+			// Enrich quotes with user data, fetching each referenced user once.
+			const userIds = [
+				...new Set(
+					quotes
+						.flatMap((quote) => [quote.expertSupplierId, quote.customerId])
+						.filter((id): id is string => typeof id === 'string' && id.length > 0)
+				)
+			];
+			const usersById = new Map<string, User>();
+			try {
+				const users = await usersDB.getByIds(userIds);
+				for (const user of users) usersById.set(user.id, user);
+			} catch (error) {
+				console.error('Error enriching quotes:', error);
+			}
 
-						return {
-							...quote,
-							expertSupplier: expertSupplier
-								? {
-										id: expertSupplier.id,
-										email: expertSupplier.email,
-										userType: expertSupplier.userType,
-										profile: expertSupplier.profile
-									}
-								: null,
-							customer: customer
-								? {
-										id: customer.id,
-										email: customer.email,
-										userType: customer.userType,
-										profile: customer.profile
-									}
-								: null,
-							request: {
-								id: request.id,
-								title: request.title,
-								status: request.status
+			const enrichedQuotes = quotes.map((quote) => {
+				const expertSupplier = usersById.get(quote.expertSupplierId);
+				const customer = usersById.get(quote.customerId);
+
+				return {
+					...quote,
+					expertSupplier: expertSupplier
+						? {
+								id: expertSupplier.id,
+								email: expertSupplier.email,
+								userType: expertSupplier.userType,
+								profile: expertSupplier.profile
 							}
-						};
-					} catch (error) {
-						console.error('Error enriching quote:', error);
-						return quote;
+						: null,
+					customer: customer
+						? {
+								id: customer.id,
+								email: customer.email,
+								userType: customer.userType,
+								profile: customer.profile
+							}
+						: null,
+					request: {
+						id: request.id,
+						title: request.title,
+						status: request.status
 					}
-				})
-			);
+				};
+			});
 
 			res.json({ quotes: enrichedQuotes });
 		} catch (error) {
