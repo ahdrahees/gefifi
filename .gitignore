@@ -58,3 +58,6 @@ agents/.local-state
 
 # Local UI previews and scratch files
 .tmp/
+
+# Stitch local captures, verification screenshots, and auth state
+.stitch/
